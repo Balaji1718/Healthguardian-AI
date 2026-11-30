@@ -61,7 +61,7 @@ export function ChatComposer({
   };
 
   return (
-    <div className="sticky bottom-0 z-10 w-full bg-gradient-to-t from-background via-background/95 to-transparent pt-4 pb-2">
+    <div className="sticky bottom-[calc(5rem+env(safe-area-inset-bottom))] lg:bottom-0 z-10 w-full bg-gradient-to-t from-background via-background/95 to-transparent pt-4 pb-2">
       <div className="mx-auto max-w-3xl px-2 sm:px-4">
         {/* Optional Document Attachment Preview */}
         {attachedReport && (

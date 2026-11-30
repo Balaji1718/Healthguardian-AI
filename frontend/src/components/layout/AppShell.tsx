@@ -184,15 +184,15 @@ export function AppShell({ children }: { children: ReactNode }) {
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b bg-card/90 px-3.5 backdrop-blur sm:px-4 lg:pl-[17rem]">
         <Link
           to="/app/dashboard"
-          className="flex items-center gap-2 font-bold tracking-tight text-sm sm:text-base"
+          className="flex min-w-0 items-center gap-2 font-bold tracking-tight text-sm sm:text-base"
         >
           <div className="size-8 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
             <Heart className="size-4 text-primary fill-primary/20" />
           </div>
-          <span>{t("common.appName")}</span>
+          <span className="truncate">{t("common.appName")}</span>
         </Link>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           {!online && (
             <span className="flex items-center gap-1 rounded-full bg-warning/20 px-2.5 py-0.5 text-[11px] font-medium text-warning-foreground">
               <WifiOff className="size-3" /> {t("common.offline")}
@@ -215,7 +215,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Desktop Persistent Sidebar (lg:) & Mobile Slide-Out Drawer */}
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 z-50 w-64 border-r bg-sidebar transition-transform lg:translate-x-0 flex flex-col justify-between shadow-xl lg:shadow-none",
+          "fixed inset-y-0 left-0 z-50 w-64 max-w-[85vw] overflow-y-auto border-r bg-sidebar transition-transform lg:translate-x-0 flex flex-col justify-between shadow-xl lg:shadow-none",
           open ? "translate-x-0" : "-translate-x-full",
         )}
       >
@@ -269,7 +269,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
 
       {/* Main Content Area */}
-      <main className="lg:pl-64">
+      <main className="min-w-0 lg:pl-64">
         <div className="mx-auto w-full max-w-4xl px-3.5 pt-4 pb-[calc(5.5rem+env(safe-area-inset-bottom))] sm:px-5 sm:pt-6 lg:pb-8">
           {path === "/app/dashboard" && (
             <NewUserGuidePrompt onStartTour={() => setTourOpen(true)} />
@@ -281,38 +281,38 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Native Mobile Bottom Navigation Bar (Thumb-Accessible) */}
       <nav
         aria-label="Mobile Navigation"
-        className="fixed bottom-0 inset-x-0 z-40 lg:hidden border-t bg-card/95 backdrop-blur-md px-2 pt-1 pb-[calc(0.5rem+env(safe-area-inset-bottom))] flex items-center justify-around shadow-lg"
+        className="fixed bottom-0 inset-x-0 z-40 lg:hidden border-t bg-card/95 backdrop-blur-md px-2 pt-1 pb-[calc(0.5rem+env(safe-area-inset-bottom))] grid grid-cols-5 items-center shadow-lg"
       >
         <Link
           to="/app/dashboard"
           className={cn(
-            "flex flex-col items-center justify-center py-1 px-2.5 min-w-[56px] text-[10px] font-medium transition-colors touch-press",
+            "flex flex-col items-center justify-center py-1 px-1 min-w-0 min-h-11 text-[10px] font-medium transition-colors touch-press",
             path === "/app/dashboard"
               ? "text-primary font-bold"
               : "text-muted-foreground hover:text-foreground",
           )}
         >
           <Gauge className="size-5 mb-0.5" />
-          <span className="truncate max-w-[64px]">{t("nav.dashboard") || "Home"}</span>
+          <span className="w-full whitespace-normal break-words text-center leading-tight">{t("nav.dashboard") || "Home"}</span>
         </Link>
 
         <Link
           to="/app/reports"
           className={cn(
-            "flex flex-col items-center justify-center py-1 px-2.5 min-w-[56px] text-[10px] font-medium transition-colors touch-press",
+            "flex flex-col items-center justify-center py-1 px-1 min-w-0 min-h-11 text-[10px] font-medium transition-colors touch-press",
             path === "/app/reports"
               ? "text-primary font-bold"
               : "text-muted-foreground hover:text-foreground",
           )}
         >
           <FileText className="size-5 mb-0.5" />
-          <span className="truncate max-w-[64px]">{t("nav.reports") || "Reports"}</span>
+          <span className="w-full whitespace-normal break-words text-center leading-tight">{t("nav.reportsShort")}</span>
         </Link>
 
         {/* Center Floating Action Check-in Button */}
         <Link
           to="/app/checkin"
-          className="relative -top-3 flex flex-col items-center group touch-press"
+          className="relative -top-3 flex min-w-0 flex-col items-center group touch-press"
           aria-label={t("nav.dailyCheckin") || "Daily Check-in"}
         >
           <div
@@ -338,21 +338,21 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Link
           to="/app/assistant"
           className={cn(
-            "flex flex-col items-center justify-center py-1 px-2.5 min-w-[56px] text-[10px] font-medium transition-colors touch-press",
+            "flex flex-col items-center justify-center py-1 px-1 min-w-0 min-h-11 text-[10px] font-medium transition-colors touch-press",
             path === "/app/assistant"
               ? "text-primary font-bold"
               : "text-muted-foreground hover:text-foreground",
           )}
         >
           <Bot className="size-5 mb-0.5" />
-          <span className="truncate max-w-[64px]">{t("nav.assistant") || "Assistant"}</span>
+          <span className="w-full whitespace-normal break-words text-center leading-tight">{t("nav.assistant") || "Assistant"}</span>
         </Link>
 
         <button
           type="button"
           onClick={() => setOpen((prev) => !prev)}
           className={cn(
-            "flex flex-col items-center justify-center py-1 px-2.5 min-w-[56px] text-[10px] font-medium transition-colors touch-press cursor-pointer",
+            "flex flex-col items-center justify-center py-1 px-1 min-w-0 min-h-11 text-[10px] font-medium transition-colors touch-press cursor-pointer",
             open ||
               (path !== "/app/dashboard" &&
                 path !== "/app/reports" &&
@@ -363,7 +363,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
         >
           <LayoutGrid className="size-5 mb-0.5" />
-          <span className="truncate max-w-[64px]">More</span>
+          <span className="w-full whitespace-normal break-words text-center leading-tight">More</span>
         </button>
       </nav>
 
@@ -383,8 +383,8 @@ export function PageHeader({
 }) {
   return (
     <div className="mb-4 sm:mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-4">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">{title}</h1>
+      <div className="min-w-0">
+        <h1 className="break-words text-xl sm:text-2xl font-bold tracking-tight text-foreground">{title}</h1>
         {description && (
           <p className="mt-0.5 text-xs sm:text-sm text-muted-foreground leading-relaxed">
             {description}

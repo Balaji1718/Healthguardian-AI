@@ -139,7 +139,7 @@ export function CaptureReview({
         break;
       case "bloodGlucose":
         initialVal = editedValues.bloodGlucose != null ? String(editedValues.bloodGlucose) : "";
-        secondaryVal = editedValues.bloodGlucoseUnit || "mg/dL";
+        secondaryVal = editedValues.bloodGlucoseUnit || "";
         break;
       case "wellbeing":
         initialVal = editedValues.wellbeing || "good";
@@ -218,7 +218,7 @@ export function CaptureReview({
         const val = draftValue.trim();
         const num = val ? parseFloat(val) : null;
         updated.bloodGlucose = num != null && !isNaN(num) ? num : null;
-        updated.bloodGlucoseUnit = draftSecondary.trim() || "mg/dL";
+        updated.bloodGlucoseUnit = draftSecondary.trim();
         onUpdateField?.(
           "bloodGlucose",
           updated.bloodGlucose != null ? String(updated.bloodGlucose) : "",
@@ -330,7 +330,7 @@ export function CaptureReview({
         label: t("dashboard.bloodGlucose"),
         value:
           editedValues.bloodGlucose != null
-            ? `${editedValues.bloodGlucose} ${editedValues.bloodGlucoseUnit || "mg/dL"}`
+            ? `${editedValues.bloodGlucose} ${editedValues.bloodGlucoseUnit || "unit unknown"}`
             : t("dashboard.notLogged"),
         hasValue: editedValues.bloodGlucose != null,
         canExclude: true,
@@ -361,7 +361,8 @@ export function CaptureReview({
       systolicBP: includedFields["bloodPressure"] ? (editedValues.systolicBP ?? null) : null,
       diastolicBP: includedFields["bloodPressure"] ? (editedValues.diastolicBP ?? null) : null,
       bloodGlucose: includedFields["bloodGlucose"] ? (editedValues.bloodGlucose ?? null) : null,
-      bloodGlucoseUnit: editedValues.bloodGlucoseUnit ?? "mg/dL",
+      bloodGlucoseUnit: editedValues.bloodGlucoseUnit || "",
+      glucoseContext: editedValues.glucoseContext ?? "unknown",
       symptoms: includedFields["symptoms"] ? (editedValues.symptoms ?? []) : [],
       tags: includedFields["tags"] ? (editedValues.tags ?? []) : [],
       notes: includedFields["notes"] ? editedValues.notes || undefined : undefined,
@@ -485,7 +486,7 @@ export function CaptureReview({
             <div className="flex items-center gap-2">
               <Input
                 type="number"
-                step={item.id === "sleepHours" || item.id === "weightKg" ? "0.1" : "1"}
+                step={item.id === "sleepHours" || item.id === "weightKg" || item.id === "bloodGlucose" ? "0.1" : "1"}
                 min="0"
                 value={draftValue}
                 onChange={(e) => setDraftValue(e.target.value)}
@@ -493,6 +494,11 @@ export function CaptureReview({
                 className="h-8 text-xs"
                 autoFocus
               />
+              {item.id === "bloodGlucose" && (
+                <select aria-label="Glucose unit" value={draftSecondary} onChange={(e) => setDraftSecondary(e.target.value)}>
+                  <option value="">Unit unknown</option><option>mg/dL</option><option>mmol/L</option>
+                </select>
+              )}
               <span className="text-xs text-muted-foreground whitespace-nowrap">
                 {item.id === "sleepHours"
                   ? "hours"
@@ -500,9 +506,7 @@ export function CaptureReview({
                     ? "glasses"
                     : item.id === "weightKg"
                       ? "kg"
-                      : item.id === "bloodGlucose"
-                        ? "mg/dL"
-                        : ""}
+                      : ""}
               </span>
             </div>
           )}

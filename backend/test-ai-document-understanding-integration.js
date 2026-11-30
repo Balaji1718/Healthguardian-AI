@@ -181,6 +181,7 @@ async function runRealAiIntegrationSuite() {
   });
 
   assert("AI pipeline executed and returned candidates", outcome1.results.length === 3);
+  assert("Partial extraction flags a source row for review", outcome1.warnings.some((w) => w.includes("possible missing result")));
   assert("Provider identified correctly", outcome1.provider === "mock_claude_adapter");
   assert("Haemoglobin is source_supported", outcome1.results[0].groundingStatus?.testName === "source_supported");
   assert("Haemoglobin value is source_supported", outcome1.results[0].groundingStatus?.resultValue === "source_supported");

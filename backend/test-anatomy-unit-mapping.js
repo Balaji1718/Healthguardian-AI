@@ -1,3 +1,4 @@
+import { glucoseMgDl } from "./test-glucose-module.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,13 +36,13 @@ const cleanMapping = jsMapping
   .replace(/import\s+[^;]+from\s+"[^"]+";/g, "")
   .replace(/export\s+/g, "");
 
-const sandbox = new Function(`
+const sandbox = new Function("glucoseMgDl", `
   ${cleanConfig}
   ${cleanMapping}
   return { ANATOMICAL_REGIONS, STATUS_COLORS, mapHealthDataToAnatomy };
 `);
 
-const { ANATOMICAL_REGIONS, STATUS_COLORS, mapHealthDataToAnatomy } = sandbox();
+const { ANATOMICAL_REGIONS, STATUS_COLORS, mapHealthDataToAnatomy } = sandbox(glucoseMgDl);
 
 let passCount = 0;
 function test(name, fn) {
@@ -99,21 +100,30 @@ test("Heart BP: 140/90 -> REVIEW_REQUIRED", () => {
 });
 
 test("Pancreas Glucose: 99 mg/dL -> STABLE", () => {
-  const checkins = [{ bloodGlucose: 99, date: "2026-09-27" }];
+  const checkins = [{ bloodGlucose: 99, bloodGlucoseUnit: "mg/dL", glucoseContext: "fasting", date: "2026-09-27" }];
   const states = mapHealthDataToAnatomy(checkins, [], []);
   assert.equal(states.organ_pancreas.status, "STABLE");
 });
 
 test("Pancreas Glucose: 100 mg/dL -> ATTENTION", () => {
-  const checkins = [{ bloodGlucose: 100, date: "2026-09-27" }];
+  const checkins = [{ bloodGlucose: 100, bloodGlucoseUnit: "mg/dL", glucoseContext: "fasting", date: "2026-09-27" }];
   const states = mapHealthDataToAnatomy(checkins, [], []);
   assert.equal(states.organ_pancreas.status, "ATTENTION");
 });
 
 test("Pancreas Glucose: 126 mg/dL -> REVIEW_REQUIRED", () => {
-  const checkins = [{ bloodGlucose: 126, date: "2026-09-27" }];
+  const checkins = [{ bloodGlucose: 126, bloodGlucoseUnit: "mg/dL", glucoseContext: "fasting", date: "2026-09-27" }];
   const states = mapHealthDataToAnatomy(checkins, [], []);
   assert.equal(states.organ_pancreas.status, "REVIEW_REQUIRED");
+});
+
+test("Glucose evidence converts mmol/L and preserves unknown timing", () => {
+  const [reading] = [{ bloodGlucose: 7, bloodGlucoseUnit: "mmol/L" }];
+  const state = mapHealthDataToAnatomy([reading], [], []).organ_pancreas;
+  assert.equal(state.evidence[0].recentValue, 126);
+  assert.equal(state.evidence[0].unit, "mg/dL");
+  assert.equal(state.status, "NO_DATA");
+  assert.equal(glucoseMgDl({ bloodGlucose: 7 }), null);
 });
 
 test("Liver ALT: normal report -> STABLE", () => {

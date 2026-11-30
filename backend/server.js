@@ -11,6 +11,8 @@ dotenv.config({ path: path.resolve(__dirname, '.env') });
 
 import { createServer as createViteServer } from 'vite';
 import { getProviderHealth, providerAvailability, PROVIDER_REGISTRY, routeCompletion, testProvider } from './ai-provider-router.js';
+import { budgetFor, reserveBudget } from './ai-capacity.js';
+import { createHash } from 'node:crypto';
 import { executeWebSearch } from './web-search.js';
 import { extractConversationalCheckin, convertAndImproveTranscript } from './conversational-checkin.js';
 import { interpretUserInput } from './interpretation-orchestrator.js';
@@ -62,14 +64,38 @@ app.get('/api/ai/health', (_req, res) => {
   res.json({ providers: getProviderHealth() });
 });
 
+// Public status is read-only. Quota-consuming routes require a verified user.
+app.use('/api/ai', async (req, res, next) => {
+  try {
+    const token = /^Bearer (\S+)$/i.exec(req.get('authorization') || '')?.[1];
+    if (!token) return res.status(401).json({ error: 'Sign in to use AI features.' });
+    if (!getAdminApp()) return res.status(503).json({ error: 'AI authentication is unavailable.' });
+    const user = await verifyIdToken(token);
+    if (!user?.uid) return res.status(401).json({ error: 'Sign in to use AI features.' });
+    if (req.path === '/diagnostics' && user.admin !== true) return res.sendStatus(403);
+    const userKey = createHash('sha256').update(user.uid).digest('hex');
+    if (!(await reserveBudget([{ id: 'user-' + userKey, window: Math.floor(Date.now() / 60000), cost: 1, limit: 20 }]))) {
+      return res.status(429).json({ error: 'AI request limit reached. Try again shortly.' });
+    }
+    next();
+  } catch {
+    res.status(503).json({ error: 'AI access is temporarily unavailable.' });
+  }
+});
+
 app.post('/api/ai/complete', async (req, res) => {
   const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  if (messages.some((m) => !m || typeof m.content !== 'string' || !['user','assistant','system'].includes(m.role))) {
+    return res.status(400).json({ error: 'Invalid chat message.' });
+  }
   if (!messages.length) return res.status(400).json({ error: 'At least one message is required.' });
   try {
     return res.status(200).json(await routeCompletion({
+      task: req.body?.task === 'insights' ? 'insights' : 'assistant',
+      reserveBudget,
       messages,
       temperature: req.body?.temperature,
-      maxTokens: req.body?.max_tokens,
+      maxTokens: Math.max(1, Math.min(3500, Math.floor(Number(req.body?.maxTokens ?? req.body?.max_tokens) || 900))),
       json: req.body?.json === true,
     }));
   } catch {
@@ -94,7 +120,7 @@ app.post('/api/ai/interpret', async (req, res) => {
   const userContext = req.body?.userContext || {};
   if (!text.trim()) return res.status(400).json({ ok: false, error: 'Text is required.' });
   try {
-    const result = await interpretUserInput(text, language, userContext);
+    const result = await interpretUserInput(text, language, userContext, { reserveBudget });
     return res.status(200).json(result);
   } catch {
     return res.status(500).json({ ok: false, error: 'Interpretation failed.' });
@@ -107,7 +133,7 @@ app.post('/api/ai/extract-checkin', async (req, res) => {
   const userContext = req.body?.userContext || {};
   if (!text.trim()) return res.status(400).json({ ok: false, error: 'Text is required.' });
   try {
-    const result = await interpretUserInput(text, language, userContext);
+    const result = await interpretUserInput(text, language, userContext, { reserveBudget, documentInput: req.body?.documentInput === true });
     return res.status(200).json(result);
   } catch {
     return res.status(500).json({ ok: false, error: 'Conversational extraction failed.' });
@@ -119,7 +145,7 @@ app.post('/api/ai/improve-transcript', async (req, res) => {
   const language = typeof req.body?.language === 'string' ? req.body.language : 'en';
   if (!text.trim()) return res.status(400).json({ ok: false, error: 'Text is required.' });
   try {
-    const result = await convertAndImproveTranscript(text, language);
+    const result = await convertAndImproveTranscript(text, language, { reserveBudget });
     return res.status(200).json(result);
   } catch {
     return res.status(500).json({ ok: false, error: 'Transcript improvement failed.' });
@@ -129,9 +155,12 @@ app.post('/api/ai/improve-transcript', async (req, res) => {
 app.post('/api/ai/understand-document', async (req, res) => {
   const pages = Array.isArray(req.body?.pages) ? req.body.pages : [];
   const reportMeta = req.body?.reportMeta || {};
+  if (pages.some((page) => !page || typeof page.text !== 'string')) {
+    return res.status(400).json({ ok: false, error: 'Invalid document page.' });
+  }
   if (!pages.length) return res.status(400).json({ ok: false, error: 'At least one page is required.' });
   try {
-    const outcome = await understandMedicalDocument(pages, reportMeta);
+    const outcome = await understandMedicalDocument(pages, reportMeta, { reserveBudget });
     return res.status(200).json({ ok: true, data: outcome });
   } catch (err) {
     console.error('Document understanding error:', err);
@@ -410,12 +439,16 @@ app.post('/api/notifications/schedule-test-push', authenticateNotificationReques
   }, delay * 1000);
 });
 
-app.get('/api/ai/diagnostics', async (_req, res) => {
+app.get('/api/ai/diagnostics', async (_req, res, next) => {
+  try {
   const results = [];
   for (const provider of PROVIDER_REGISTRY) {
-    results.push(await testProvider(provider.id));
+    if (process.env[provider.keyEnv] && await reserveBudget(budgetFor(provider.id, { messages: [], maxTokens: 15 }, false))) {
+      results.push(await testProvider(provider.id));
+    }
   }
   res.json({ providers: results });
+  } catch (error) { next(error); }
 });
 
 if (!isProduction) {

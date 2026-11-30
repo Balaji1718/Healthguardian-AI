@@ -1,73 +1,16 @@
 import dotenv from "dotenv";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { z } from "zod";
 import { routeCompletion } from "./ai-provider-router.js";
-import { interpretUserInput } from "./interpretation-orchestrator.js";
+import { checkEmergencySymptoms, interpretUserInput } from "./interpretation-orchestrator.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.resolve(__dirname, ".env") });
 
-// Deterministic emergency safety check (English, Tamil, Hindi)
-const EMERGENCY_PATTERNS = [
-  /\b(chest pain|heart attack|angina|pressure in chest|crushing chest)\b/i,
-  /\b(cannot breathe|can't breathe|severe shortness of breath|gasping for air|struggling to breathe)\b/i,
-  /\b(fainted|passed out|loss of consciousness|blacked out)\b/i,
-  /\b(stroke|sudden numbness|face drooping|slurred speech|facial droop)\b/i,
-  /\b(coughing up blood|vomiting blood|severe allergic reaction|anaphylaxis)\b/i,
-  /(நெஞ்சு\s*வலி|மாரடைப்பு|மூச்சுத்\s*திணறல்|மூச்சு\s*விட\s*முடியவில்லை|மயங்கி\s*விழு)/,
-  /(सीने\s*में\s*दर्द|दिल\s*का\s*दौरा|सांस\s*लेने\s*में\s*कठिनाई|सांस\s*फूल|दम\s*घुट|बेहोश|खून\s*की\s*उल्टी|लकवा)/,
-];
+export { checkEmergencySymptoms };
 
-export function checkEmergencySymptoms(text) {
-  if (!text || typeof text !== "string") return null;
-  for (const pattern of EMERGENCY_PATTERNS) {
-    if (pattern.test(text)) {
-      return "If these symptoms are severe, sudden, worsening, or happening now, seek urgent medical attention or contact local emergency services. I cannot diagnose the cause. Do not wait for this app or an AI response in an emergency.";
-    }
-  }
-  return null;
-}
-
-export const extractionSchema = z.object({
-  wellbeing: z.enum(["great", "good", "okay", "tired", "not_great"]).nullable().optional(),
-  sleepHours: z.number().min(0).max(24).nullable().optional(),
-  waterGlasses: z.number().min(0).max(30).nullable().optional(),
-  exerciseMinutes: z.number().min(0).max(600).nullable().optional(),
-  exerciseType: z.string().max(60).nullable().optional(),
-  foodQuality: z.string().max(160).nullable().optional(),
-  weightKg: z.number().min(20).max(400).nullable().optional(),
-  systolicBP: z.number().min(60).max(260).nullable().optional(),
-  diastolicBP: z.number().min(30).max(200).nullable().optional(),
-  bloodGlucose: z.number().min(1).max(900).nullable().optional(),
-  bloodGlucoseUnit: z.enum(["mg/dL", "mmol/L"]).nullable().optional(),
-  symptoms: z.array(z.string()).default([]),
-  tags: z.array(z.string()).default([]),
-  notes: z.string().max(1000).nullable().optional(),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-  fieldConfidence: z.record(z.enum(["high", "medium", "low"])).default({}),
-  isAmbiguous: z.boolean().default(false),
-  ambiguityReason: z.string().nullable().optional(),
-  observations: z.array(z.object({
-    category: z.string().min(1).max(40),
-    label: z.string().min(1).max(120),
-    valueText: z.string().max(300).nullable().optional(),
-    numericValue: z.number().nullable().optional(),
-    unit: z.string().max(30).nullable().optional(),
-    temporalContext: z.string().max(120).nullable().optional(),
-    severity: z.string().max(30).nullable().optional(),
-    confidence: z.enum(["high", "medium", "low"]).default("high"),
-    sourceText: z.string().max(500),
-    userConfirmed: z.boolean().default(false),
-  })).default([]),
-  analysis: z.object({
-    enhancedSummary: z.string().nullable().optional(),
-    conditionInsights: z.array(z.string()).default([]),
-    riskPatterns: z.array(z.string()).default([]),
-    historySuggestions: z.array(z.string()).default([]),
-  }).nullable().optional(),
-}).strict();
+export { extractionSchema } from "./checkin-schema.js";
 
 const SYSTEM_EXTRACTION_PROMPT = `You are an intelligent, empathetic, adaptive health data extraction and natural language understanding assistant for HealthGuardian AI.
 Your task is to deeply understand, enhance, and extract lifestyle metrics, symptoms, nutrition, activity, and health entries from the user's natural free-form speech, voice transcripts, or text.
@@ -463,10 +406,11 @@ export function extractWithRules(text, targetLang = "en") {
  * Converts and improves transcripts from Tanglish, Hinglish, or informal speech
  * into clean, natural text in the application's active language.
  */
-export async function convertAndImproveTranscript(userText, targetLanguage = "en") {
+export async function convertAndImproveTranscript(userText, targetLanguage = "en", options = {}) {
   const text = (userText || "").trim();
   if (!text) return { ok: false, error: "Text is required." };
 
+  if (checkEmergencySymptoms(text)) return { ok: true, improvedText: text, targetLanguage, provider: "original" };
   const isTamil = targetLanguage === "ta";
   const isHindi = targetLanguage === "hi";
 
@@ -484,6 +428,8 @@ RULES:
 - Output ONLY the improved text, nothing else.`;
 
     const aiRes = await routeCompletion({
+      task: "transcript",
+      reserveBudget: options.reserveBudget,
       messages: [
         { role: "system", content: prompt },
         { role: "user", content: text },
@@ -492,10 +438,12 @@ RULES:
       maxTokens: 300,
     });
 
-    if (aiRes?.ok && typeof aiRes.text === "string" && aiRes.text.trim()) {
+    const improved = aiRes?.content?.trim();
+    const numbers = (s) => (s.match(/\d+(?:[.,:]\d+)*/g) || []).join("|");
+    if (aiRes?.ok && improved && numbers(improved) === numbers(text)) {
       return {
         ok: true,
-        improvedText: aiRes.text.trim().replace(/^["']|["']$/g, ""),
+        improvedText: improved.replace(/^["']|["']$/g, ""),
         targetLanguage,
         provider: aiRes.provider,
       };

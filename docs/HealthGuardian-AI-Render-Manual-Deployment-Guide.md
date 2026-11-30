@@ -59,6 +59,9 @@ Configure the following variables in the **Environment** tab on Render.
 | `OPENROUTER_API_KEY` | Optional | OpenRouter API Key (Priority 1) |
 | `GROQ_API_KEY` | Optional | Groq API Key (Priority 2) |
 | `NVIDIA_API_KEY` | Optional | NVIDIA NIM API Key (Priority 3) |
+| `ZAI_API_KEY` | Optional | Z.ai API Key (after NVIDIA, before Mistral) |
+| `REQUESTY_API_KEY` | Optional | Requesty API Key (after NVIDIA, before Z.ai) |
+| `FLUXROUTER_API_KEY` | Optional | FluxRouter API Key (after NVIDIA, before Z.ai) |
 | `MISTRAL_API_KEY` | Optional | Mistral AI API Key (Priority 4) |
 | `SAMBANOVA_API_KEY` | Optional | SambaNova API Key (Priority 5) |
 | `COHERE_API_KEY` | Optional | Cohere API Key (Priority 6) |
@@ -69,7 +72,10 @@ Configure the following variables in the **Environment** tab on Render.
 | :--- | :--- |
 | `OPENROUTER_MODEL` | `openrouter/free` |
 | `GROQ_MODEL` | `openai/gpt-oss-120b` |
-| `NVIDIA_MODEL` | `meta/llama-3.2-11b-vision-instruct` |
+| `NVIDIA_MODEL` | `nvidia/nemotron-3.5-lightning-30b-a3b` |
+| `ZAI_MODEL` | `glm-4.7-flash` |
+| `REQUESTY_MODEL` | `novita/ling-3.1-flash` |
+| `FLUXROUTER_MODEL` | `flux-fast` |
 | `MISTRAL_MODEL` | `mistral-small-latest` |
 | `SAMBANOVA_MODEL` | `Meta-Llama-3.3-70B-Instruct` |
 | `COHERE_MODEL` | `command-r-plus-08-2024` |

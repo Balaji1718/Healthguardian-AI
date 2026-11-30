@@ -1,10 +1,11 @@
+import { deterministicEmergencyResponse } from "@/core/emergency";
+export { deterministicEmergencyResponse, normalizeText } from "@/core/emergency";
 import { MEDICAL_DISCLAIMER, USER_INTENTS, type UserIntent } from "@/core/constants/health";
 import { aiComplete } from "@/lib/ai.functions";
 import type { AIMessage } from "@/services/ai/types";
 import { TOOL_MAP, TOOLS, type ToolResult } from "./tools";
 import { validateAction, type ValidatedAction } from "./action-validation";
 import { listCheckins } from "@/services/firebase/repositories";
-import type { DailyCheckin } from "@/models";
 
 export const MAX_TOOL_ITERATIONS = 5;
 const AGENT_TIMEOUT_MS = 60_000;
@@ -238,87 +239,6 @@ function parseAction(raw: string): ValidatedAction | null {
   }
 }
 
-export function normalizeText(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[-_]/g, " ")
-    .replace(/[.,/#!$%^&*;:{}=`~()?"']/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-export function deterministicEmergencyResponse(
-  message: string,
-  latestCheckin?: Partial<DailyCheckin> | Record<string, unknown> | null,
-  language: "en" | "ta" | "hi" = "en",
-): string | null {
-  const normalized = normalizeText(message);
-  const msgHasChest =
-    /\b(chest\s*(?:pain|discomfort|pressure)|heart\s*pain)\b/.test(normalized) ||
-    /(?:நெஞ்சு\s*வலி|மாரடைப்பு|மார்பு\s*வலி)/.test(message) ||
-    /(?:सीने\s*में\s*दर्द|हृदय\s*दर्द)/.test(message);
-
-  const msgHasBreathing =
-    /\b(shortness\s*of\s*breath|severe\s*breathing\s*difficulty|cannot\s*breathe|cant\s*breathe|can't\s*breathe|trouble\s*breathing)\b/.test(
-      normalized,
-    ) ||
-    /(?:மூச்சுத்திணறல்|சுவாசிக்க\s*முடியவில்லை|மூச்சு\s*வாங்க)/.test(message) ||
-    /(?:सांस\s*लेने\s*में\s*तकलीफ|सांस\s*नहीं\s*ले\s*पा\s*रहा|दम\s*घुट)/.test(message);
-
-  const msgHasFainting =
-    /\b(faint(?:ed|ing)?|passed\s*out|loss\s*of\s*consciousness)\b/.test(normalized) ||
-    /(?:மயக்கம்|மயங்கி|நினைவிழந்த)/.test(message) ||
-    /(?:बेहोश|मूर्छित|चक्कर\s*आकर\s*गिर)/.test(message);
-
-  let checkinHasChest = false;
-  let checkinHasBreathing = false;
-  let checkinHasFainting = false;
-
-  if (
-    latestCheckin &&
-    typeof latestCheckin === "object" &&
-    "symptoms" in latestCheckin &&
-    Array.isArray(latestCheckin.symptoms)
-  ) {
-    const symptoms = latestCheckin.symptoms.map((s: string) => s.toLowerCase());
-    checkinHasChest = symptoms.some(
-      (s: string) => s.includes("chest") || s.includes("நெஞ்சு") || s.includes("सीने"),
-    );
-    checkinHasBreathing = symptoms.some(
-      (s: string) =>
-        s.includes("breathing") ||
-        s.includes("breath") ||
-        s.includes("shortness") ||
-        s.includes("மூச்சு") ||
-        s.includes("सांस"),
-    );
-    checkinHasFainting = symptoms.some(
-      (s: string) =>
-        s.includes("faint") ||
-        s.includes("passed out") ||
-        s.includes("consciousness") ||
-        s.includes("மயக்கம்") ||
-        s.includes("बेहोश"),
-    );
-  }
-
-  const hasChest = msgHasChest || checkinHasChest;
-  const hasBreathing = msgHasBreathing || checkinHasBreathing;
-  const hasFainting = msgHasFainting || checkinHasFainting;
-
-  const hasSevereSymptom = hasChest || hasBreathing || hasFainting;
-  if (!hasSevereSymptom) return null;
-
-  if (language === "ta") {
-    return "இந்த அறிகுறிகள் தீவிரமாகவோ, திடீரெனவோ அல்லது இப்போது ஏற்பட்டாலோ, உடனடியாக அவசர மருத்துவ சேவைகளை (112 / 108) அணுகவும் அல்லது அருகில் உள்ள அவசர சிகிச்சைப் பிரிவுக்குச் செல்லவும். HealthGuardian அவசர சிகிச்சை கருவி அல்ல.";
-  }
-  if (language === "hi") {
-    return "यदि ये लक्षण गंभीर, अचानक या तीव्र हैं, तो तुरंत स्थानीय आपातकालीन सेवाओं (112) से संपर्क करें या नजदीकी अस्पताल जाएं। HealthGuardian आपातकालीन उपकरण नहीं है।";
-  }
-
-  return "If these symptoms are severe, sudden, worsening, or happening now, seek urgent medical attention or contact local emergency services. I cannot diagnose the cause. Do not wait for this app or an AI response in an emergency.";
-}
-
 /* ------------------------------- agent loop -------------------------------- */
 
 export interface RunAgentInput {
@@ -412,7 +332,10 @@ async function runAgentV1({
   };
 
   const callModel = async (messages: AIMessage[]) => {
-    const res = await aiComplete({ data: { messages, temperature: 0.2, maxTokens: 800 } });
+    const res = await aiComplete({ data: {
+      task: ["understand_report", "review_trend", "set_goal", "analyze_health"].includes(intent) ? "insights" : "assistant",
+      messages, temperature: 0.2, maxTokens: 800,
+    } });
     trace.push({
       step: step++,
       kind: "provider",
@@ -636,6 +559,10 @@ async function runAgentV2({
     stopReason: null,
   };
 
+  const reportNumbers = new Set<number>();
+  const numbersIn = (text: string) =>
+    (text.match(/-?\d+(?:,\d{3})*(?:\.\d+)?/g) ?? []).map((n) => Number(n.replace(/,/g, "")));
+
   // --- 3. Shared tool executor (uid always from app state, never from model) ---
   const executeTool = async (name: string, args: Record<string, unknown>): Promise<ToolResult> => {
     const tool = TOOL_MAP.get(name);
@@ -665,6 +592,11 @@ async function runAgentV2({
         `Tool ${name} → ${result.summary}\n${JSON.stringify(result.data).slice(0, 2500)}`,
       );
       state.selectedTools.push(name);
+      if (result.ok && ["getLatestLabResults", "getVerifiedMedicalResults"].includes(name) && Array.isArray(result.data)) {
+        for (const row of result.data) {
+          for (const n of numbersIn([row.testName, row.value, row.reference, row.date].join(" "))) reportNumbers.add(n);
+        }
+      }
       if (typeof reportId === "string") relatedRecordIds.push(reportId);
 
       if (name === "webSearch" && result.ok && result.data && typeof result.data === "object") {
@@ -700,7 +632,10 @@ async function runAgentV2({
   };
 
   const callModel = async (messages: AIMessage[]) => {
-    const res = await aiComplete({ data: { messages, temperature: 0.2, maxTokens: 800 } });
+    const res = await aiComplete({ data: {
+      task: ["understand_report", "review_trend", "set_goal", "analyze_health"].includes(intent) ? "insights" : "assistant",
+      messages, temperature: 0.2, maxTokens: 800,
+    } });
     trace.push({
       step: step++,
       kind: "provider",
@@ -713,6 +648,11 @@ async function runAgentV2({
     });
     return res;
   };
+
+  if (intent === "understand_report") {
+    if (reportId) await executeTool("getVerifiedMedicalResults", { reportId });
+    else await executeTool("getLatestLabResults", { limit: 20 });
+  }
 
   // --- 4. Agentic loop: model decides which tool(s) are needed ---
   for (let i = 0; i < MAX_TOOL_ITERATIONS; i++) {
@@ -769,6 +709,14 @@ async function runAgentV2({
     }
 
     const action = parseAction(res.content);
+    if (intent === "understand_report") {
+      const reply = action?.message ?? (!action ? res.content : "");
+      if (numbersIn(reply).some((n) => !reportNumbers.has(n))) {
+        trace.push({ step: step++, kind: "fallback", label: "Report value lacks verified evidence", status: "ok" });
+        state.stopReason = "fallback";
+        break;
+      }
+    }
     if (!action) {
       // Model returned plain text — treat as direct answer if no JSON structure
       if (/[{[]/.test(res.content)) {

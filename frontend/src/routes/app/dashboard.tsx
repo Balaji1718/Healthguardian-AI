@@ -1,11 +1,9 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  AnatomicalScene,
-  mapHealthDataToAnatomy,
-  type AnatomicalRegionState,
-} from "@/features/anatomy";
+import { mapHealthDataToAnatomy } from "@/features/anatomy/mapping/anatomy-mapping";
+import type { AnatomicalRegionState } from "@/features/anatomy/types";
+import { AnatomicalScene } from "@/features/anatomy/components/AnatomicalScene";
 import {
   Activity,
   ArrowRight,
@@ -262,12 +260,12 @@ function Dashboard() {
         </div>
 
         {/* Dominant 3D Anatomical Health Map Viewport */}
-        <div className="w-full rounded-3xl overflow-hidden border border-border/70 bg-gradient-to-b from-card/80 via-background to-card/60 shadow-xl relative min-h-[640px] sm:min-h-[720px] lg:min-h-[780px]">
+        <div className="w-full rounded-3xl overflow-hidden border border-border/70 bg-gradient-to-b from-card/80 via-background to-card/60 shadow-xl relative min-h-[320px] sm:min-h-[420px] lg:min-h-[560px]">
           <AnatomicalScene
             regionStates={regionStates}
             selectedRegion={selectedRegion}
             onSelectRegion={setSelectedRegion}
-            className="w-full h-[640px] sm:h-[720px] lg:h-[780px]"
+            className="w-full h-[65dvh] min-h-[320px] max-h-[700px] sm:min-h-[420px] lg:min-h-[560px]"
           />
         </div>
       </section>

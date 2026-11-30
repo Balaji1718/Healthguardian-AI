@@ -43,7 +43,7 @@ const toolArgumentSchemas: Record<string, z.ZodType<Record<string, unknown>>> = 
       limit: z.number().finite().min(1).max(200).optional(),
     })
     .strict(),
-  calculateRisk: z.object({ persist: z.boolean().optional() }).strict(),
+  calculateRisk: z.object({ persist: z.literal(false).optional() }).strict(),
   createGoal: z
     .object({
       title: z.string().min(3).max(80),

@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import path from "node:path";
+import { budgetFor } from "./ai-capacity.js";
 import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -10,14 +11,8 @@ dotenv.config({ path: path.resolve(__dirname, ".env") });
  * Phase 8 Multi-Provider Quota-Aware AI Router for HealthGuardian AI.
  *
  * Supported Providers:
- * 1. OpenRouter
- * 2. Groq
- * 3. NVIDIA NIM
- * 4. Mistral
- * 5. SambaNova
- * 6. Cohere
- * 7. Cerebras
- * 8. Local Fallback
+ * OpenAI, OpenRouter, Groq, NVIDIA NIM, Requesty, FluxRouter, Z.ai, Mistral, SambaNova,
+ * Cohere and Cerebras, with a local fallback when no provider succeeds.
  */
 
 export const PROVIDER_COOLDOWN_MS = Number(process.env.PROVIDER_COOLDOWN_MS) || 60_000;
@@ -67,7 +62,43 @@ export const PROVIDER_REGISTRY = [
     keyEnv: "NVIDIA_API_KEY",
     modelEnv: "NVIDIA_MODEL",
     baseUrl: "https://integrate.api.nvidia.com/v1/chat/completions",
-    defaultModel: "meta/llama-3.2-11b-vision-instruct",
+    defaultModel: "nvidia/nemotron-3.5-lightning-30b-a3b",
+    priority: 3,
+    format: "openai",
+    supportsToolCalling: true,
+    supportsStructuredOutput: true,
+  },
+  {
+    id: "requesty",
+    displayName: "Requesty",
+    keyEnv: "REQUESTY_API_KEY",
+    modelEnv: "REQUESTY_MODEL",
+    baseUrl: "https://router.requesty.ai/v1/chat/completions",
+    defaultModel: "novita/ling-3.1-flash",
+    priority: 3,
+    format: "openai",
+    supportsToolCalling: true,
+    supportsStructuredOutput: false, // Native JSON mode is unavailable; validated prompt JSON below.
+  },
+  {
+    id: "fluxrouter",
+    displayName: "FluxRouter",
+    keyEnv: "FLUXROUTER_API_KEY",
+    modelEnv: "FLUXROUTER_MODEL",
+    baseUrl: "https://api.fluxrouter.ai/v1/chat/completions",
+    defaultModel: "flux-fast",
+    priority: 3,
+    format: "openai",
+    supportsToolCalling: true,
+    supportsStructuredOutput: true,
+  },
+  {
+    id: "zai",
+    displayName: "Z.ai",
+    keyEnv: "ZAI_API_KEY",
+    modelEnv: "ZAI_MODEL",
+    baseUrl: "https://api.z.ai/api/paas/v4/chat/completions",
+    defaultModel: "glm-4.7-flash",
     priority: 3,
     format: "openai",
     supportsToolCalling: true,
@@ -129,6 +160,7 @@ const providerStates = new Map();
 function getInitialState(providerId) {
   return {
     providerId,
+    inFlight: 0,
     failures: 0,
     consecutiveFailures: 0,
     lastFailureAt: null,
@@ -183,6 +215,10 @@ export function isQuotaStatus(status, responseBody = "") {
 /**
  * Adapter building request body for each provider format.
  */
+function usesPromptJson(provider, model) {
+  return provider.id === "requesty" && model === "novita/ling-3.1-flash";
+}
+
 function buildRequestBody(provider, request, model) {
   if (provider.format === "cohere") {
     return {
@@ -197,13 +233,32 @@ function buildRequestBody(provider, request, model) {
     };
   }
 
-  // Standard OpenAI-compatible format (OpenRouter, Groq, NVIDIA, Mistral, SambaNova, Cerebras)
+  // Ling's free endpoint rejects response_format. Request JSON via the prompt
+  // and validate the result before allowing it back into the application.
+  const promptJson = usesPromptJson(provider, model);
+  let messages = request.messages;
+  if (promptJson && request.json) {
+    const instruction = "Return only one valid JSON object. Do not use Markdown fences or commentary.\n";
+    messages = messages[0]?.role === "system"
+      ? [{ ...messages[0], content: instruction + messages[0].content }, ...messages.slice(1)]
+      : [{ role: "system", content: instruction }, ...messages];
+  }
+
+  // Standard OpenAI-compatible format.
   return {
     model,
-    messages: request.messages,
+    messages,
     temperature: request.temperature ?? 0.3,
     max_tokens: request.maxTokens ?? 900,
-    ...(request.json ? { response_format: { type: "json_object" } } : {}),
+    // Keep Nemotron's reasoning from consuming the app's small response budget.
+    ...(provider.id === "nvidia" && model === provider.defaultModel
+      ? { chat_template_kwargs: { enable_thinking: false } }
+      : {}),
+    ...(provider.id === "zai" && model === "glm-4.7-flash"
+      ? { thinking: { type: "disabled" } }
+      : {}),
+    ...(promptJson ? { reasoning_effort: "none" } : {}),
+    ...(request.json && !promptJson ? { response_format: { type: "json_object" } } : {}),
   };
 }
 
@@ -266,11 +321,15 @@ export async function callProvider(provider, request) {
     };
   }
 
-  const maxAttempts = 1 + MAX_RETRIES_PER_PROVIDER; // 1 initial attempt + 1 retry
+  const maxAttempts = request.task ? 1 : 1 + MAX_RETRIES_PER_PROVIDER; // 1 initial attempt + 1 retry
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), config.timeoutMs || DEFAULT_TIMEOUT_MS);
+    const remaining = (request.deadline ?? Infinity) - Date.now();
+    if (remaining <= 0) break;
+    const taskTimeout = request.task === "report" ? 18_000 : 10_000;
+    const timeout = Math.min(config.timeoutMs || DEFAULT_TIMEOUT_MS, remaining, request.task ? taskTimeout : Infinity);
+    const timer = setTimeout(() => controller.abort(), timeout);
     const t0 = Date.now();
 
     try {
@@ -314,7 +373,10 @@ export async function callProvider(provider, request) {
 
         if (isQuota) {
           state.quotaFailuresToday += 1;
-          state.cooldownUntil = Date.now() + PROVIDER_COOLDOWN_MS;
+          const retryAfter = response.headers?.get?.("retry-after");
+          const waitMs = retryAfter && !Number.isFinite(Number(retryAfter))
+            ? Date.parse(retryAfter) - Date.now() : Number(retryAfter) * 1000;
+          state.cooldownUntil = Date.now() + Math.max(PROVIDER_COOLDOWN_MS, waitMs || 0);
           return {
             ok: false,
             error: `${provider.displayName}: HTTP ${response.status} (Quota/Rate Exceeded)`,
@@ -324,6 +386,7 @@ export async function callProvider(provider, request) {
           };
         }
 
+        if (response.status === 401 || response.status === 403) state.cooldownUntil = Date.now() + 15 * 60_000;
         if (retryable && attempt + 1 < maxAttempts) {
           continue; // Execute 1 single retry
         }
@@ -339,8 +402,17 @@ export async function callProvider(provider, request) {
 
       const data = await response.json();
       const parsed = parseResponseBody(provider, data);
+      let invalidJson = false;
+      if (request.json && (request.task || usesPromptJson(provider, config.model))) {
+        try {
+          const value = JSON.parse(parsed.content);
+          invalidJson = value === null || typeof value !== "object" || Array.isArray(value) || (request.acceptJson && !request.acceptJson(value));
+        } catch {
+          invalidJson = true;
+        }
+      }
 
-      if (parsed.content === null || parsed.content.length === 0) {
+      if (parsed.content === null || parsed.content.length === 0 || invalidJson) {
         state.failures += 1;
         state.consecutiveFailures += 1;
         state.lastFailureAt = Date.now();
@@ -358,14 +430,14 @@ export async function callProvider(provider, request) {
 
       // Success: reset consecutive failures, clear cooldown
       state.consecutiveFailures = 0;
-      state.cooldownUntil = 0;
+      if (state.cooldownUntil <= t0) state.cooldownUntil = 0;
       state.successCount += 1;
       state.lastError = null;
 
       return {
         ok: true,
         content: parsed.content,
-        model: config.model,
+        model: typeof data.model === "string" ? data.model : config.model,
         usage: parsed.usage,
         provider: provider.id,
         elapsedMs: state.lastLatencyMs,
@@ -404,13 +476,35 @@ export async function callProvider(provider, request) {
 /**
  * Sequential quota-aware router with provider cooldown and single-retry policy.
  */
+const daily = ["groq", "nvidia"];
+const records = ["cohere", "requesty"];
+const shared = ["fluxrouter", "openrouter"];
+const preferred = { checkin: daily, transcript: daily, assistant: ["nvidia", "groq"], report: records, insights: records };
+
+function taskProviders(task) {
+  const pair = preferred[task];
+  if (!pair) return [];
+  const order = [...new Set([...pair, ...shared.slice(0, 1), ...daily, ...records, ...shared])];
+  const configured = process.env["AI_" + task.toUpperCase() + "_PROVIDERS"];
+  const defaults = task === "report" ? pair : order;
+  const ids = configured === undefined ? defaults : configured.split(",").map((id) => id.trim());
+  const approved = process.env.AI_HEALTH_PROVIDERS?.split(",").map((id) => id.trim());
+  return [...new Set(ids)]
+    .filter((id) => approved === undefined || approved.includes(id))
+    .map((id) => PROVIDER_REGISTRY.find((p) => p.id === id))
+    .filter(Boolean);
+}
+
 export async function routeCompletion(request) {
   const startedAt = Date.now();
   const attempted = [];
+  const unavailableDomains = new Set();
   let lastError = "No AI provider available.";
 
   // Sort configured providers by priority
-  const sortedProviders = [...PROVIDER_REGISTRY].sort((a, b) => a.priority - b.priority);
+  const sortedProviders = request.task ? taskProviders(request.task)
+    : [...PROVIDER_REGISTRY].sort((a, b) => a.priority - b.priority);
+  const deadline = request.task ? startedAt + (request.task === "report" ? 45_000 : 25_000) : Infinity;
 
   for (const provider of sortedProviders) {
     const config = getProviderConfig(provider);
@@ -422,8 +516,28 @@ export async function routeCompletion(request) {
       continue;
     }
 
-    attempted.push(provider.id);
-    const result = await callProvider(provider, request);
+    if (Date.now() >= deadline || (request.task && attempted.length >= 4)) break;
+    const domain = process.env["AI_" + provider.id.toUpperCase() + "_FAILURE_DOMAIN"] || provider.id;
+    if (request.task && unavailableDomains.has(domain)) continue;
+    const borrowed = request.task && !preferred[request.task].includes(provider.id);
+    if (request.task && state.inFlight >= (borrowed || request.task === "report" ? 1 : 2)) continue;
+    state.inFlight++;
+    let result;
+    try {
+      if (request.reserveBudget) {
+        const buckets = budgetFor(provider.id, request, borrowed);
+        const reserved = await request.reserveBudget(buckets, Math.min(5000, deadline - Date.now()));
+        if (!reserved) continue;
+      }
+      if (Date.now() >= deadline) break;
+      attempted.push(provider.id);
+      result = await callProvider(provider, { ...request, deadline });
+    } catch {
+      lastError = "Provider budget unavailable.";
+      break;
+    } finally {
+      state.inFlight--;
+    }
 
     if (result.ok) {
       return {
@@ -439,6 +553,9 @@ export async function routeCompletion(request) {
     }
 
     lastError = result.error;
+    if (result.quotaRelated || result.status >= 500 || state.lastError === "network error") {
+      unavailableDomains.add(domain);
+    }
     // If non-retryable and NOT quota related (e.g. fatal request format), we can advance or halt
     // For quota errors (result.quotaRelated = true), we proceed immediately to the next provider
   }

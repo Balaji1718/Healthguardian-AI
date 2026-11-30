@@ -3,6 +3,9 @@ import { resetProviderStates, routeCompletion } from "./ai-provider-router.js";
 
 // Ensure mock environment is clean and isolated
 delete process.env.OPENAI_API_KEY;
+delete process.env.ZAI_API_KEY;
+delete process.env.REQUESTY_API_KEY;
+delete process.env.FLUXROUTER_API_KEY;
 delete process.env.GEMINI_API_KEY;
 
 // Ensure mock keys are present for mock router testing

@@ -19,7 +19,6 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   SUPPORTED_SPEECH_LANGUAGES,
   improveTranscriptWithLanguage,
-  normalizeSpeechTranscript,
   useSpeechRecognition,
 } from "@/features/checkin/useSpeechRecognition";
 import { useTranslation } from "@/locales/i18n";
@@ -132,7 +131,7 @@ export function VoiceRecorderWaveform({ onTranscriptReady, onCancel }: VoiceReco
     try {
       const improved = await improveTranscriptWithLanguage(editableTranscript, language);
       if (improved) {
-        setEditableTranscript(improved);
+        setEditableTranscript((current) => current === editableTranscript ? improved : current);
       }
     } catch (err) {
       console.warn("Improve transcript error:", err);
@@ -430,8 +429,14 @@ export function VoiceRecorderWaveform({ onTranscriptReady, onCancel }: VoiceReco
             />
           </div>
 
+          {speech.transcript && editableTranscript !== speech.transcript && (
+            <button type="button" className="text-xs underline" onClick={() => setEditableTranscript(speech.transcript)}>
+              Restore original transcript
+            </button>
+          )}
+
           {/* Transcript Actions */}
-          <div className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <Button
               type="button"
               variant="ghost"
@@ -469,12 +474,7 @@ export function VoiceRecorderWaveform({ onTranscriptReady, onCancel }: VoiceReco
                 size="sm"
                 disabled={!editableTranscript.trim()}
                 onClick={() => {
-                  const cleanedTranscript = normalizeSpeechTranscript(
-                    editableTranscript,
-                    speech.language,
-                  );
-                  setEditableTranscript(cleanedTranscript);
-                  onTranscriptReady(cleanedTranscript.trim(), speech.language);
+                  onTranscriptReady(editableTranscript.trim(), speech.language);
                 }}
                 className="text-xs h-8 gap-1.5 px-4 font-medium"
               >

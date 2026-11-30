@@ -11,6 +11,9 @@ import {
 
 // Ensure mock environment is clean and isolated from ambient production keys
 delete process.env.OPENAI_API_KEY;
+delete process.env.ZAI_API_KEY;
+delete process.env.REQUESTY_API_KEY;
+delete process.env.FLUXROUTER_API_KEY;
 delete process.env.GEMINI_API_KEY;
 
 // Ensure mock keys are present for mock router testing
@@ -401,8 +404,8 @@ await runMockTest(
     action: async () => {
       const sorted = [...PROVIDER_REGISTRY].sort((a, b) => a.priority - b.priority);
       const expectedIds = PROVIDER_REGISTRY.some((p) => p.id === "openai")
-        ? ["openai", "openrouter", "groq", "nvidia", "mistral", "sambanova", "cohere", "cerebras"]
-        : ["openrouter", "groq", "nvidia", "mistral", "sambanova", "cohere", "cerebras"];
+        ? ["openai", "openrouter", "groq", "nvidia", "requesty", "fluxrouter", "zai", "mistral", "sambanova", "cohere", "cerebras"]
+        : ["openrouter", "groq", "nvidia", "requesty", "fluxrouter", "zai", "mistral", "sambanova", "cohere", "cerebras"];
       assert.deepEqual(sorted.map((p) => p.id), expectedIds);
       return { provider: "openrouter" };
     },

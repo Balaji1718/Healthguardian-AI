@@ -1,3 +1,4 @@
+import { glucoseMgDl } from "./test-glucose-module.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +12,7 @@ let tsContent = await fs.readFile(tsPath, "utf8");
 
 // Mock constants and imports so it runs in Node without frontend assets
 tsContent = tsContent
+  .replace(/import \{ glucoseMgDl \} from "[^"]+";/, "")
   .replace(/import\s+\{\s*ALGORITHM_VERSION,\s*THRESHOLDS\s*\}\s+from\s+"[^"]+";/g, "")
   .replace(/import\s+type\s+[^;]+;/g, "")
   .replace(/import\s+\{\s*toDate\s*\}\s+from\s+"[^"]+";/g, "")
@@ -83,15 +85,16 @@ tsContent = tsContent
   .replace(/export\s+interface\s+HealthScore\s*\{[^\}]*?\}/g, "");
 
 // Compile and load functions
-await fs.writeFile("debug-engine.js", tsContent, "utf8");
+
 const fn = new Function(
+  "glucoseMgDl",
   "toDate",
   "ALGORITHM_VERSION",
   "THRESHOLDS",
   "ADAPTIVE_CONFIG",
   tsContent + "\nreturn { calculatePersonalBaseline, calculateAdaptiveEvidence, detectPatterns };"
 );
-const { calculatePersonalBaseline, calculateAdaptiveEvidence, detectPatterns } = fn(toDate, ALGORITHM_VERSION, THRESHOLDS, ADAPTIVE_CONFIG);
+const { calculatePersonalBaseline, calculateAdaptiveEvidence, detectPatterns } = fn(glucoseMgDl, toDate, ALGORITHM_VERSION, THRESHOLDS, ADAPTIVE_CONFIG);
 
 console.log("Starting Synthetic Dataset Replay & Adaptive Foundation Tests...");
 

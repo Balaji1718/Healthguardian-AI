@@ -1,3 +1,4 @@
+import { glucoseMgDl } from "@/core/glucose";
 import { ALGORITHM_VERSION, THRESHOLDS } from "@/core/constants/health";
 import type { DailyCheckin, MedicalResult, RiskAssessment } from "@/models";
 import { toDate } from "@/services/firebase/repositories";
@@ -73,7 +74,7 @@ export function calculatePersonalBaseline(
   const minReq = minReqs[metric] ?? 5;
   const ordered = asc(checkins);
   const values = ordered
-    .map((c) => c[metric])
+    .map((c) => metric === "bloodGlucose" ? glucoseMgDl(c) : c[metric])
     .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
 
   const missingRatio = ordered.length ? 1 - values.length / ordered.length : 1;
@@ -355,8 +356,9 @@ export function detectPatterns(
 
   /* glucose (mg/dL only; mmol/L is converted) */
   const glucose = recent
-    .filter((c) => typeof c.bloodGlucose === "number")
-    .map((c) => (c.bloodGlucoseUnit === "mmol/L" ? c.bloodGlucose! * 18 : c.bloodGlucose!));
+    .filter((c) => c.glucoseContext === "fasting")
+    .map(glucoseMgDl)
+    .filter((v): v is number => v !== null);
   const highGlucose = glucose.filter((g) => g >= t.glucoseMgDl.elevatedFasting);
   if (highGlucose.length >= 2) {
     patterns.push({

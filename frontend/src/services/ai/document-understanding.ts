@@ -1,3 +1,4 @@
+import { aiFetch } from "@/services/ai/request";
 import type { MedicalResult, GroundingStatusRecord } from "@/models";
 
 export type AmbiguousFieldType = "testName" | "resultValue" | "unit" | "referenceRange" | "flag";
@@ -28,7 +29,9 @@ export interface DocumentUnderstandingResult {
   candidates: StructuredBiomarkerCandidate[];
   excludedMetadata?: string[] | undefined;
   warnings?: string[] | undefined;
+  possibleOmissions?: number | undefined;
   provider?: string | undefined;
+  model?: string | undefined;
   error?: string | undefined;
 }
 
@@ -612,7 +615,7 @@ export function reconcileWithSourceOcr(
       );
       groundingStatus.flag = "unsupported";
     } else if (
-      /positive|reactive|present/i.test(candidate.resultValue) &&
+      /^(positive|reactive|present)$/i.test(candidate.resultValue.trim()) &&
       regionNorm.includes(normalizeForSearch(candidate.resultValue))
     ) {
       resolvedFlag = "abnormal";
@@ -764,7 +767,7 @@ export function validateMedicalCandidate(
       flag = "normal";
     else if (refLow !== null && refHigh === null && num >= refLow) flag = "normal";
     else if (refLow === null && refHigh !== null && num <= refHigh) flag = "normal";
-  } else if (/positive|reactive|present/i.test(rawResultVal)) {
+  } else if (/^(positive|reactive|present)$/i.test(rawResultVal.trim())) {
     flag = "abnormal";
   } else if (/negative|non-reactive|absent|nil/i.test(rawResultVal)) {
     flag = "normal";
@@ -1016,7 +1019,7 @@ export function extractCandidatesLocally(
           flag = "normal";
         else if (refLow !== null && refHigh === null && numericVal >= refLow) flag = "normal";
         else if (refLow === null && refHigh !== null && numericVal <= refHigh) flag = "normal";
-      } else if (/positive|reactive|present/i.test(resultValue)) {
+      } else if (/^(positive|reactive|present)$/i.test(resultValue.trim())) {
         flag = "abnormal";
       } else if (/negative|non-reactive|absent|nil/i.test(resultValue)) {
         flag = "normal";
@@ -1043,7 +1046,7 @@ export function extractCandidatesLocally(
           flag,
           section: currentSection,
           sourcePage: pageNum,
-          ocrConfidence: p.confidence ?? 0.9,
+          ocrConfidence: p.confidence ?? 0,
           aiConfidence: "medium",
           isAmbiguous: false,
           ambiguityReason: "",
@@ -1073,20 +1076,43 @@ export async function understandMedicalReport(
     laboratoryName?: string;
     reportDate?: string;
   } = {},
+  useRemote = true,
 ): Promise<DocumentUnderstandingResult> {
   if (!pages || pages.length === 0) {
     return { ok: false, candidates: [], error: "No document pages available to analyze." };
   }
 
+  function localResult(): DocumentUnderstandingResult {
+    const fallbackCandidates = extractCandidatesLocally(pages);
+    const unmatched = buildDocumentRegions(pages, { maxSpan: 1 }).filter((line) => {
+      if (!/\d[\d,.]*\s*(?:%|(?:mg|mmol|g|ng|pg|iu|u)\s*\/\s*(?:dl|l|ml)\b)/i.test(line.text)) return false;
+      return !fallbackCandidates.some(({ sourceRegion: row }) =>
+        row && row.page === line.page && row.startLine <= line.startLine && row.endLine >= line.startLine);
+    });
+    return {
+      ok: true,
+      reportTitle: reportMeta.reportTitle,
+      laboratoryName: reportMeta.laboratoryName,
+      reportDate: reportMeta.reportDate,
+      sections: Array.from(new Set(fallbackCandidates.map((c) => c.section || "General Results"))),
+      candidates: fallbackCandidates,
+      warnings: ["Processed using local deterministic table heuristics.",
+        ...unmatched.map((line) => "Check page " + line.page + ", line " + line.startLine + " for a possible missing result.")],
+      possibleOmissions: unmatched.length,
+      provider: "local_heuristic_fallback",
+    };
+  }
+  if (!useRemote) return localResult();
+
   try {
-    const res = await fetch("/api/ai/understand-document", {
+    const res = await aiFetch("/api/ai/understand-document", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         pages: pages.map((p) => ({
           page: p.page,
           text: p.text,
-          confidence: p.confidence ?? 0.9,
+          confidence: p.confidence,
         })),
         reportMeta,
       }),
@@ -1135,7 +1161,9 @@ export async function understandMedicalReport(
           candidates,
           excludedMetadata: [...(d.excludedMetadata || []), ...rejectedReasons],
           warnings: d.warnings || [],
+          possibleOmissions: d.possibleOmissions,
           provider: d.provider,
+          model: d.model,
         };
       }
     }
@@ -1143,16 +1171,5 @@ export async function understandMedicalReport(
     console.warn("Backend document understanding request failed; using client fallback:", err);
   }
 
-  // Graceful client-side fallback
-  const fallbackCandidates = extractCandidatesLocally(pages);
-  return {
-    ok: true,
-    reportTitle: reportMeta.reportTitle,
-    laboratoryName: reportMeta.laboratoryName,
-    reportDate: reportMeta.reportDate,
-    sections: Array.from(new Set(fallbackCandidates.map((c) => c.section || "General Results"))),
-    candidates: fallbackCandidates,
-    warnings: ["Processed using local deterministic table heuristics."],
-    provider: "local_heuristic_fallback",
-  };
+  return localResult();
 }

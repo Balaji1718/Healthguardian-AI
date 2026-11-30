@@ -1,3 +1,4 @@
+import { aiFetch } from "@/services/ai/request";
 export interface WebSearchResultItem {
   title: string;
   url: string;
@@ -23,7 +24,7 @@ export async function performWebSearch(query: string): Promise<WebSearchResponse
   }
 
   try {
-    const res = await fetch("/api/ai/search", {
+    const res = await aiFetch("/api/ai/search", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ query: query.trim() }),

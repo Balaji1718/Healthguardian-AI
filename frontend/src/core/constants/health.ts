@@ -3,7 +3,7 @@
  * Never scatter these values across UI components.
  */
 
-export const ALGORITHM_VERSION = "hg-rules-1.0.0";
+export const ALGORITHM_VERSION = "hg-rules-1.1.0";
 export const ENABLE_ADAPTIVE_V2 = true; // default true in dev/testing
 
 export const THRESHOLDS = {

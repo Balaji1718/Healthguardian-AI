@@ -28,7 +28,7 @@ export function AnatomyControls({
   return (
     <>
       {/* Top-Left Secondary Controls HUD */}
-      <div className="absolute top-3.5 left-3.5 z-10 flex items-center gap-1 p-1 rounded-xl bg-background/70 backdrop-blur-md border border-border/40 shadow-sm transition-all text-xs">
+      <div className="absolute top-3.5 left-3.5 right-3.5 sm:right-auto z-10 flex flex-wrap items-center gap-1 p-1 rounded-xl bg-background/70 backdrop-blur-md border border-border/40 shadow-sm transition-all text-xs">
         {/* Reset Camera Button */}
         <button
           type="button"
@@ -113,7 +113,7 @@ export function AnatomyControls({
 
       {/* Top-Right Secondary Fallback / Accessibility Button */}
       {onToggle2D && (
-        <div className="absolute top-3.5 right-3.5 z-10">
+        <div className="absolute bottom-12 right-3.5 sm:bottom-auto sm:top-3.5 z-10">
           <button
             type="button"
             onClick={onToggle2D}

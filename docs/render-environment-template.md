@@ -15,13 +15,19 @@ This template provides a copy-ready reference for adding environment variables t
 | `OPENROUTER_API_KEY` | `backend/.env` / `render-env-values.local.txt` | Optional* | **Server Secret** | OpenRouter API Key (Priority 1) |
 | `GROQ_API_KEY` | `backend/.env` / `render-env-values.local.txt` | Optional* | **Server Secret** | Groq API Key (Priority 2) |
 | `NVIDIA_API_KEY` | `backend/.env` / `render-env-values.local.txt` | Optional* | **Server Secret** | NVIDIA NIM API Key (Priority 3) |
+| `ZAI_API_KEY` | `backend/.env` / `render-env-values.local.txt` | Optional* | **Server Secret** | Z.ai API Key (after NVIDIA, before Mistral) |
+| `REQUESTY_API_KEY` | `backend/.env` / `render-env-values.local.txt` | Optional* | **Server Secret** | Requesty API Key (after NVIDIA, before Z.ai) |
+| `FLUXROUTER_API_KEY` | `backend/.env` / `render-env-values.local.txt` | Optional* | **Server Secret** | FluxRouter API Key (after NVIDIA, before Z.ai) |
 | `MISTRAL_API_KEY` | `backend/.env` / `render-env-values.local.txt` | Optional* | **Server Secret** | Mistral AI API Key (Priority 4) |
 | `SAMBANOVA_API_KEY` | `backend/.env` / `render-env-values.local.txt` | Optional* | **Server Secret** | SambaNova API Key (Priority 5) |
 | `COHERE_API_KEY` | `backend/.env` / `render-env-values.local.txt` | Optional* | **Server Secret** | Cohere API Key (Priority 6) |
 | `CEREBRAS_API_KEY` | `backend/.env` / `render-env-values.local.txt` | Optional* | **Server Secret** | Cerebras API Key (Priority 7) |
 | `OPENROUTER_MODEL` | Default / Optional | No | Public | Model ID override for OpenRouter (`openrouter/free`) |
 | `GROQ_MODEL` | Default / Optional | No | Public | Model ID override for Groq (`openai/gpt-oss-120b`) |
-| `NVIDIA_MODEL` | Default / Optional | No | Public | Model ID override for NVIDIA (`meta/llama-3.2-11b-vision-instruct`) |
+| `NVIDIA_MODEL` | Default / Optional | No | Public | Model ID override for NVIDIA (`nvidia/nemotron-3.5-lightning-30b-a3b`) |
+| `ZAI_MODEL` | Default / Optional | No | Public | Model ID override for Z.ai (`glm-4.7-flash`) |
+| `REQUESTY_MODEL` | Default / Optional | No | Public | Model ID override for Requesty (`novita/ling-3.1-flash`) |
+| `FLUXROUTER_MODEL` | Default / Optional | No | Public | Model ID override for FluxRouter (`flux-fast`) |
 | `MISTRAL_MODEL` | Default / Optional | No | Public | Model ID override for Mistral (`mistral-small-latest`) |
 | `SAMBANOVA_MODEL` | Default / Optional | No | Public | Model ID override for SambaNova (`Meta-Llama-3.3-70B-Instruct`) |
 | `COHERE_MODEL` | Default / Optional | No | Public | Model ID override for Cohere (`command-r-plus-08-2024`) |
@@ -49,6 +55,9 @@ VITE_API_URL=/api
 OPENROUTER_API_KEY=<copy-from-render-env-values.local.txt>
 GROQ_API_KEY=<copy-from-render-env-values.local.txt>
 NVIDIA_API_KEY=<copy-from-render-env-values.local.txt>
+ZAI_API_KEY=<your-zai-api-key>
+REQUESTY_API_KEY=<your-requesty-api-key>
+FLUXROUTER_API_KEY=<your-fluxrouter-api-key>
 MISTRAL_API_KEY=<copy-from-render-env-values.local.txt>
 SAMBANOVA_API_KEY=<copy-from-render-env-values.local.txt>
 COHERE_API_KEY=<copy-from-render-env-values.local.txt>
@@ -57,7 +66,10 @@ CEREBRAS_API_KEY=<copy-from-render-env-values.local.txt>
 # AI Provider Model Overrides
 OPENROUTER_MODEL=openrouter/free
 GROQ_MODEL=openai/gpt-oss-120b
-NVIDIA_MODEL=meta/llama-3.2-11b-vision-instruct
+NVIDIA_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
+ZAI_MODEL=glm-4.7-flash
+REQUESTY_MODEL=novita/ling-3.1-flash
+FLUXROUTER_MODEL=flux-fast
 MISTRAL_MODEL=mistral-small-latest
 SAMBANOVA_MODEL=Meta-Llama-3.3-70B-Instruct
 COHERE_MODEL=command-r-plus-08-2024

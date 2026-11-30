@@ -107,7 +107,9 @@ function Assistant() {
   const [loadingPhase, setLoadingPhase] = useState<string>("Thinking…");
   const [webSearchEnabled, setWebSearchEnabled] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [pending, setPending] = useState<PendingAction | null>(null);
+  const [pending, setPending] = useState<(PendingAction & { operationId: string }) | null>(null);
+  const confirming = useRef(false);
+  const generation = useRef(0);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -119,6 +121,7 @@ function Assistant() {
     if (!text || !uid || busy) return;
     const isSearchActive = searchActiveOverride ?? webSearchEnabled;
 
+    const turn = ++generation.current;
     setInput("");
     setPending(null);
     const history = messages.map((m) => ({ role: m.role, content: m.content }));
@@ -155,11 +158,13 @@ function Assistant() {
         language,
       });
 
+      if (turn !== generation.current) return;
       setMessages((m) => [
         ...m,
         { role: "assistant", content: outcome.reply, outcome, timestamp: new Date() },
       ]);
-      setPending(outcome.pendingAction);
+      setPending(outcome.pendingAction
+        ? { ...outcome.pendingAction, operationId: crypto.randomUUID() } : null);
 
       if (!emergency && sid) {
         await addMessage(uid, sid, {
@@ -188,12 +193,13 @@ function Assistant() {
   };
 
   const confirmPending = async () => {
-    if (!uid || !pending) return;
+    if (!uid || !pending || confirming.current) return;
     const tool = TOOL_MAP.get(pending.tool);
     if (!tool) return;
+    confirming.current = true;
     setBusy(true);
     try {
-      const result = await tool.run({ uid }, pending.args);
+      const result = await tool.run({ uid, operationId: pending.operationId }, pending.args);
       setMessages((m) => [
         ...m,
         {
@@ -203,7 +209,10 @@ function Assistant() {
         },
       ]);
       setPending(null);
+    } catch {
+      toast.error(t("common.error"));
     } finally {
+      confirming.current = false;
       setBusy(false);
     }
   };
@@ -216,6 +225,7 @@ function Assistant() {
   };
 
   const handleClearChat = () => {
+    generation.current++;
     setMessages([]);
     setPending(null);
     setSessionId(null);
@@ -225,9 +235,9 @@ function Assistant() {
     <div className="flex min-h-[calc(100dvh-10rem)] flex-col justify-between">
       {/* Top Header */}
       <div className="mx-auto w-full max-w-3xl px-2 sm:px-4 pt-1 pb-3">
-        <div className="flex items-center justify-between border-b pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
           <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-lg sm:text-xl font-bold tracking-tight text-foreground">
                 HealthGuardian AI
               </h1>

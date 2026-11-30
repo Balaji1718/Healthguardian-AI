@@ -1,3 +1,4 @@
+import { glucoseMgDl } from "@/core/glucose";
 import type { DailyCheckin, MedicalResult } from "@/models";
 import type { DetectedPattern } from "@/features/healthRisk/engine";
 import { ANATOMICAL_REGIONS, STATUS_COLORS } from "../config/anatomy-config";
@@ -281,17 +282,20 @@ export function mapHealthDataToAnatomy(
 
     // Check check-in glucose
     if (latestCheckin?.bloodGlucose != null) {
-      const bg = latestCheckin.bloodGlucose;
+      const bg = glucoseMgDl(latestCheckin);
+      const fasting = latestCheckin.glucoseContext === "fasting";
       evidence.push({
-        metricName: "Fasting Blood Glucose",
-        recentValue: bg,
-        unit: "mg/dL",
+        metricName: fasting ? "Fasting Blood Glucose" : "Blood Glucose",
+        recentValue: bg ?? latestCheckin.bloodGlucose,
+        unit: bg === null ? latestCheckin.bloodGlucoseUnit || "Unit unknown" : "mg/dL",
         source: "Daily Check-in",
         timestamp: formatTimestamp(latestCheckin.date),
-        referenceRange: "< 100 mg/dL (fasting)",
+        referenceRange: fasting && bg !== null ? "< 100 mg/dL (fasting)" : undefined,
       });
 
-      if (bg >= 126) {
+      if (bg === null || !fasting) {
+        explanation = "Glucose recorded. A confirmed unit and fasting context are needed for fasting-range assessment.";
+      } else if (bg >= 126) {
         status = "REVIEW_REQUIRED";
         explanation =
           "Recorded blood glucose is in the elevated range. Clinical verification is recommended.";
@@ -316,10 +320,10 @@ export function mapHealthDataToAnatomy(
         interpretation: glucoseTest.flag ? `Lab status: ${glucoseTest.flag}` : "Verified",
       });
 
-      if (glucoseTest.flag === "high" || glucoseTest.flag === "abnormal") {
+      if (["high", "low", "abnormal"].includes(glucoseTest.flag ?? "")) {
         status = "REVIEW_REQUIRED";
         explanation = `Verified report shows flagged ${glucoseTest.testName}. Medical review advised.`;
-      } else if (status === "NO_DATA") {
+      } else if (status === "NO_DATA" && glucoseTest.flag === "normal") {
         status = "STABLE";
         explanation = `Verified ${glucoseTest.testName} is within normal reference limits.`;
       }

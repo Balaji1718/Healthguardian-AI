@@ -120,6 +120,7 @@ export function AnatomicalScene({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isWebGLSupported, setIsWebGLSupported] = useState(true);
   const [force2D, setForce2D] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [hoveredRegion, setHoveredRegion] = useState<AnatomicalRegionState | null>(null);
   const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null);
   const [underlyingSelection, setUnderlyingSelection] = useState<AnatomicalRegionState | null>(
@@ -149,7 +150,7 @@ export function AnatomicalScene({
   useEffect(() => {
     try {
       const c = document.createElement("canvas");
-      const gl = c.getContext("webgl") || c.getContext("experimental-webgl");
+      const gl = c.getContext("webgl2");
       if (!gl) {
         setIsWebGLSupported(false);
       }
@@ -324,6 +325,15 @@ export function AnatomicalScene({
     loader.setDRACOLoader(dracoLoader);
 
     let isDisposed = false;
+    const canvas = renderer.domElement;
+    const contextLost = (event: Event) => {
+      event.preventDefault();
+      setLoadError("Graphics context was lost. Retry the 3D view or use the 2D map.");
+      setIsLoading(false);
+    };
+    const contextRestored = () => setLoadAttempt((attempt) => attempt + 1);
+    canvas.addEventListener("webglcontextlost", contextLost);
+    canvas.addEventListener("webglcontextrestored", contextRestored);
 
     interactiveMeshesRef.current.clear();
     regionMeshesRef.current.clear();
@@ -372,7 +382,19 @@ export function AnatomicalScene({
             disposeLoadedModel(combinedModel);
             return;
           }
+          if (!meshesRegisteredCount) throw new Error("No anatomical meshes found in the model.");
+          const bounds = new THREE.Box3().setFromObject(combinedModel);
+          if (bounds.isEmpty()) throw new Error("The model has no visible geometry.");
+          const center = bounds.getCenter(new THREE.Vector3());
+          const size = bounds.getSize(new THREE.Vector3());
+          const distance = Math.max(size.y, size.x / camera.aspect) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) * 1.15;
+          controls.target.copy(center);
+          camera.position.set(center.x, center.y, center.z + distance);
+          camera.far = Math.max(50, distance * 10);
+          camera.updateProjectionMatrix();
+          controls.update();
           modelRoot.add(combinedModel);
+          renderer.render(scene, camera);
           setLoadingProgress(100);
           setIsLoading(false);
           console.log(
@@ -384,7 +406,7 @@ export function AnatomicalScene({
             `[AnatomicalScene#${instanceId}] Exception during GLTF success callback:`,
             traverseErr,
           );
-          setLoadError("Error processing 3D model");
+          setLoadError(traverseErr instanceof Error ? traverseErr.message : "Error processing 3D model");
           setIsLoading(false);
         }
       },
@@ -427,18 +449,24 @@ export function AnatomicalScene({
       if (!containerRef.current || !rendererRef.current || !cameraRef.current) return;
       const w = containerRef.current.clientWidth;
       const h = containerRef.current.clientHeight;
+      if (!w || !h) return;
       cameraRef.current.aspect = w / h;
       cameraRef.current.updateProjectionMatrix();
       rendererRef.current.setSize(w, h);
     };
+    const resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(container);
     window.addEventListener("resize", handleResize);
 
     return () => {
       isDisposed = true;
+      canvas.removeEventListener("webglcontextlost", contextLost);
+      canvas.removeEventListener("webglcontextrestored", contextRestored);
       console.log(
         `[AnatomicalScene#${instanceId}] CLEANUP CALLED at ${(performance.now() - initTimestamp).toFixed(1)}ms after init! Disposing Three.js resources...`,
       );
       cancelAnimationFrame(animId);
+      resizeObserver.disconnect();
       window.removeEventListener("resize", handleResize);
       controls.dispose();
       disposeLoadedModel(modelRoot);
@@ -455,7 +483,7 @@ export function AnatomicalScene({
     if (!isWebGLSupported || force2D) return;
     const cleanup = initScene();
     return () => cleanup?.();
-  }, [initScene, isWebGLSupported, force2D]);
+  }, [initScene, isWebGLSupported, force2D, loadAttempt]);
 
   // Pointer Interaction (Hover & Click)
   const isDraggingRef = useRef(false);
@@ -637,7 +665,7 @@ export function AnatomicalScene({
         />
         {/* Floating details panel */}
         {selectedRegion && (
-          <div className="absolute top-4 right-4 z-20 w-80 sm:w-96 max-h-[calc(100%-2rem)]">
+          <div className="absolute bottom-4 left-3 right-3 sm:bottom-auto sm:left-auto sm:top-4 sm:right-4 z-20 sm:w-96 max-h-[55%] overflow-y-auto">
             <BodyInformationPanel region={selectedRegion} onClose={() => onSelectRegion(null)} />
           </div>
         )}
@@ -664,13 +692,17 @@ export function AnatomicalScene({
       />
 
       {/* Loading Overlay */}
-      {isLoading && (
+      {loadError && (
+        <button type="button" className="absolute bottom-16 left-1/2 -translate-x-1/2 z-30 rounded-lg border bg-background px-4 py-2 text-sm"
+          onClick={() => setForce2D(true)}>Use 2D map</button>
+      )}
+      {(isLoading || loadError) && (
         <LoadingOverlay
           isLoading={isLoading}
           progress={loadingProgress}
           error={loadError}
           onRetry={() => {
-            initScene();
+            setLoadAttempt((attempt) => attempt + 1);
           }}
         />
       )}
@@ -727,7 +759,7 @@ export function AnatomicalScene({
 
       {/* Subtle Floating Guidance Pill (Only when no organ is selected) */}
       {!selectedRegion && !isLoading && (
-        <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-10 pointer-events-none px-3.5 py-1.5 rounded-full bg-background/60 backdrop-blur-md border border-border/40 text-[11px] text-muted-foreground flex items-center gap-2 shadow-xs transition-opacity duration-300">
+        <div className="absolute bottom-3.5 sm:bottom-14 left-1/2 -translate-x-1/2 z-10 pointer-events-none w-max max-w-[calc(100%-2rem)] text-center px-3.5 py-1.5 rounded-full bg-background/60 backdrop-blur-md border border-border/40 text-[11px] text-muted-foreground flex items-center gap-2 shadow-xs transition-opacity duration-300">
           <span>
             {t("dashboard.anatomy.interactionHint") ||
               "Rotate • Zoom • Select an anatomical region for available health information"}
@@ -737,7 +769,7 @@ export function AnatomicalScene({
 
       {/* Dynamic Floating Contextual Info Drawer (When organ IS selected) */}
       {selectedRegion && (
-        <div className="absolute top-3.5 right-3.5 bottom-3.5 z-20 w-80 sm:w-96 max-w-[calc(100%-2rem)] flex flex-col pointer-events-auto">
+        <div className="absolute bottom-3.5 left-3.5 right-3.5 sm:top-3.5 sm:left-auto z-20 sm:w-96 max-h-[55%] sm:max-h-[calc(100%-2rem)] overflow-y-auto flex flex-col pointer-events-auto">
           <BodyInformationPanel
             region={selectedRegion}
             onClose={() => onSelectRegion(null)}

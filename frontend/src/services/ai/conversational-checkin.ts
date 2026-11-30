@@ -1,3 +1,5 @@
+import { deterministicEmergencyResponse } from "@/core/emergency";
+import { aiFetch } from "@/services/ai/request";
 import { z } from "zod";
 import type { HealthInterpretationResult } from "./interpretation";
 
@@ -35,7 +37,7 @@ export const extractedCheckinSchema = z
       .regex(/^\d{4}-\d{2}-\d{2}$/)
       .nullable()
       .optional(),
-    fieldConfidence: z.record(z.enum(["high", "medium", "low"])).default({}),
+    fieldConfidence: z.record(z.string(), z.enum(["high", "medium", "low"])).default({}),
     isAmbiguous: z.boolean().default(false),
     ambiguityReason: z.string().nullable().optional(),
     observations: z.array(healthObservationSchema).default([]),
@@ -61,6 +63,7 @@ export interface ExtractionResponse {
   error?: string | undefined;
   emergency?: boolean | undefined;
   emergencyMessage?: string | undefined;
+  interpretationSource?: { provider: string; model: string; version: number } | undefined;
   provider?: string | undefined;
 }
 
@@ -70,17 +73,20 @@ export interface ExtractionResponse {
 export async function extractCheckinFromText(
   userText: string,
   language = "en",
+  documentInput = false,
 ): Promise<ExtractionResponse> {
   const text = (userText || "").trim();
   if (!text) {
     return { ok: false, error: "Please enter your check-in description." };
   }
 
+  const localWarning = deterministicEmergencyResponse(text, undefined, language === "hi" || language === "ta" ? language : "en");
+  if (localWarning) return { ok: false, emergency: true, emergencyMessage: localWarning };
   try {
-    const res = await fetch("/api/ai/extract-checkin", {
+    const res = await aiFetch("/api/ai/extract-checkin", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, language }),
+      body: JSON.stringify({ text, language, documentInput }),
     });
 
     if (!res.ok) {
@@ -108,6 +114,7 @@ export async function extractCheckinFromText(
           data: validated.data,
           interpretation: payload.interpretation,
           provider: payload.provider,
+          interpretationSource: payload.interpretationSource,
         };
       }
     }

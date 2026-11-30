@@ -22,7 +22,7 @@ export function LoadingOverlay({ isLoading, progress, error, onRetry }: LoadingO
           {t("dashboard.anatomy.modelLoadError") || "The interactive body view couldn't be loaded."}
         </h3>
         <p className="mt-1 text-xs text-muted-foreground max-w-sm">
-          {t("common.pageLoadErrorDesc") || "You can try refreshing or use the 2D anatomical map."}
+          {error}
         </p>
         <Button
           onClick={onRetry}

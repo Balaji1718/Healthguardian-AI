@@ -530,7 +530,7 @@ export function ConnectedFolderPanel({
         <div className="border-t pt-3 space-y-3 animate-in fade-in duration-150">
           {/* Header Controls: Search & Select All */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2 flex-1 min-w-[200px]">
+            <div className="flex items-center gap-2 flex-1 min-w-0 basis-full sm:basis-auto sm:min-w-[200px]">
               <div className="relative flex-1">
                 <Search className="size-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
                 <Input

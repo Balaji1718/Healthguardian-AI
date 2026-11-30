@@ -44,14 +44,15 @@ export function BodyInformationPanel({
     translatedName && translatedName !== region.nameKey ? translatedName : region.defaultName;
 
   const translatedStatus = statusConfig.labelKey ? t(statusConfig.labelKey) : undefined;
-  const statusLabel =
+  const unclassifiedReading = region.status === "NO_DATA" && region.evidence.length > 0;
+  const statusLabel = unclassifiedReading ? "Recorded without classification" :
     translatedStatus && translatedStatus !== statusConfig.labelKey
       ? translatedStatus
       : statusConfig.defaultLabel;
 
   const translatedWhy = region.whyExplanationKey ? t(region.whyExplanationKey) : undefined;
   const whyExplanation =
-    translatedWhy && translatedWhy !== region.whyExplanationKey
+    !unclassifiedReading && translatedWhy && translatedWhy !== region.whyExplanationKey
       ? translatedWhy
       : region.explanation || region.defaultWhyExplanation;
 

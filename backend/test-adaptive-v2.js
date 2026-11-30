@@ -1,3 +1,4 @@
+import { glucoseMgDl } from "./test-glucose-module.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,7 +73,7 @@ const fullCode = [
 ].join("\n");
 
 // Compile functions
-const fn = new Function("toDate", fullCode);
+const fn = new Function("toDate", "glucoseMgDl", fullCode);
 const {
   ADAPTIVE_CONFIG,
   calculateMedian,
@@ -84,7 +85,7 @@ const {
   calculateRelativeDeviation,
   calculateConfidence,
   buildHealthContext
-} = fn(toDate);
+} = fn(toDate, glucoseMgDl);
 
 console.log("Adaptive v2 Modules successfully compiled. Running unit tests...\n");
 
@@ -249,10 +250,8 @@ function cleanFn(code) {
     .replace(/\bas\s+string/g, "");
 }
 
-const normAndEmerg = agentRaw.slice(
-  agentRaw.indexOf("function normalizeText"),
-  agentRaw.indexOf("/* ------------------------------- agent loop -------------------------------- */")
-);
+const emergencyRaw = await fs.readFile(path.resolve(srcDir, "../emergency.ts"), "utf8");
+const normAndEmerg = emergencyRaw.slice(emergencyRaw.indexOf("export function normalizeText"));
 const sanitize = agentRaw.slice(
   agentRaw.indexOf("function sanitizeAssistantReply"),
   agentRaw.indexOf("function finish")

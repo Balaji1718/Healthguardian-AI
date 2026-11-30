@@ -155,6 +155,7 @@
     "allRightsReserved": "All rights reserved."
   },
   "nav": {
+    "reportsShort": "Reports",
     "sectionDaily": "Daily Routine",
     "sectionIntelligence": "Health Records & Insights",
     "sectionSystem": "Care & Settings",
@@ -411,6 +412,8 @@
     "unsupportedPreview": "Preview is not available for this file type. You can still inspect metadata."
   },
   "reports": {
+    "reportNamePlaceholder": "Annual blood panel",
+    "remoteExtraction": "Use an external AI provider to analyze the extracted report text",
     "title": "Medical Reports",
     "subtitle": "Read lab reports on your own device and confirm each extracted value before it is saved.",
     "uploadBoxTitle": "Choose a file to read",

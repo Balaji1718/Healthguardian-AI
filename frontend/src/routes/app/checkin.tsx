@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, FileText, Mic, Sparkles } from "lucide-react";
 import { toast } from "sonner";
@@ -69,6 +69,10 @@ function Checkin() {
   const [mode, setMode] = useState<"composer" | "review">("composer");
   const [activeSource, setActiveSource] = useState<CheckinSource>("conversational");
   const [date, setDate] = useState(() => checkinIdForDate(new Date()));
+  const [glucoseContext, setGlucoseContext] = useState<NonNullable<DailyCheckin["glucoseContext"]>>("unknown");
+  const [interpretationSource, setInterpretationSource] = useState<DailyCheckin["interpretationSource"]>(null);
+  const captureVersion = useRef(0);
+  const captureDate = useRef("");
   const [form, setForm] = useState<FormState>(EMPTY);
   const [symptoms, setSymptoms] = useState<string[]>([]);
   const [observations, setObservations] = useState<DailyCheckin["observations"]>([]);
@@ -95,11 +99,15 @@ function Checkin() {
   // Pre-fill when an entry already exists for the chosen date
   useEffect(() => {
     if (!uid) return;
+    if (captureDate.current === date) return;
+    const version = captureVersion.current;
     let cancelled = false;
     void (async () => {
       const existing = await getCheckin(uid, checkinIdForDate(new Date(`${date}T00:00:00`)));
-      if (cancelled || !existing) return;
+      if (cancelled || captureVersion.current !== version || !existing) return;
 
+      setInterpretationSource(existing.interpretationSource ?? null);
+      setGlucoseContext(existing.glucoseContext ?? "unknown");
       setForm({
         sleepHours: existing.sleepHours != null ? existing.sleepHours.toString() : "",
         waterGlasses: existing.waterGlasses != null ? existing.waterGlasses.toString() : "",
@@ -112,7 +120,7 @@ function Checkin() {
         systolicBP: existing.systolicBP != null ? existing.systolicBP.toString() : "",
         diastolicBP: existing.diastolicBP != null ? existing.diastolicBP.toString() : "",
         bloodGlucose: existing.bloodGlucose != null ? existing.bloodGlucose.toString() : "",
-        bloodGlucoseUnit: existing.bloodGlucoseUnit ?? "mg/dL",
+        bloodGlucoseUnit: existing.bloodGlucoseUnit ?? "",
         notes: existing.notes ?? "",
       });
       setSymptoms(existing.symptoms ?? []);
@@ -170,6 +178,7 @@ function Checkin() {
       return;
     }
 
+    const version = ++captureVersion.current;
     setExtracting(true);
     setRawInputUtterance(cleanText);
     setEmergencyWarning(null);
@@ -186,8 +195,9 @@ function Checkin() {
     );
 
     try {
-      const res = await extractCheckinFromText(cleanText, lang);
+      const res = await extractCheckinFromText(cleanText, lang, src === "ocr" || src === "file_import");
 
+      if (version !== captureVersion.current) return;
       if (res.emergency) {
         setEmergencyWarning(res.emergencyMessage || "Urgent medical attention recommended.");
         toast.error("Immediate medical attention recommended. Check emergency instructions.");
@@ -207,6 +217,8 @@ function Checkin() {
       }
 
       const extracted = res.data;
+      setGlucoseContext("unknown");
+      setInterpretationSource(res.interpretationSource ?? null);
 
       // Populate form state with extracted values (missing remain empty string)
       setForm({
@@ -222,7 +234,7 @@ function Checkin() {
         systolicBP: extracted.systolicBP != null ? extracted.systolicBP.toString() : "",
         diastolicBP: extracted.diastolicBP != null ? extracted.diastolicBP.toString() : "",
         bloodGlucose: extracted.bloodGlucose != null ? extracted.bloodGlucose.toString() : "",
-        bloodGlucoseUnit: extracted.bloodGlucoseUnit ?? "mg/dL",
+        bloodGlucoseUnit: extracted.bloodGlucoseUnit ?? "",
         notes: extracted.notes ?? cleanText,
       });
       setObservations(
@@ -243,6 +255,7 @@ function Checkin() {
         setSymptoms(extracted.symptoms);
       }
       if (extracted.date) {
+        captureDate.current = extracted.date;
         setDate(extracted.date);
       }
 
@@ -269,7 +282,7 @@ function Checkin() {
     } catch {
       toast.error("Extraction error. Please try speaking or typing again.");
     } finally {
-      setExtracting(false);
+      if (version === captureVersion.current) setExtracting(false);
     }
   };
 
@@ -326,6 +339,13 @@ function Checkin() {
 
       await saveCheckin(uid, new Date(`${date}T00:00:00`), {
         ...dataToSave,
+        interpretationSource: interpretationSource ?? null,
+        observations: dataToSave.observations?.map((o) => ({
+          ...Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)),
+          category: o.category, label: o.label, confidence: o.confidence,
+          sourceText: o.sourceText, userConfirmed: true,
+        })),
+        glucoseContext: dataToSave.bloodGlucose != null ? glucoseContext : "unknown",
         source: activeSource,
         verificationStatus: "user_verified",
       });
@@ -465,6 +485,14 @@ function Checkin() {
       {/* ========================================================================= */}
       {/* 2. UNIVERSAL CAPTURE REVIEW GATE (Phase 10A Verification Gate)             */}
       {/* ========================================================================= */}
+      {mode === "review" && form["bloodGlucose"] && (
+        <label className="flex items-center gap-3">Glucose measurement timing
+          <select value={glucoseContext} onChange={(e) => setGlucoseContext(e.target.value as typeof glucoseContext)}>
+            <option value="unknown">Unknown</option><option value="fasting">Fasting</option>
+            <option value="nonfasting">Nonfasting</option>
+          </select>
+        </label>
+      )}
       {mode === "review" && (
         <CaptureReview
           date={date}

@@ -1,3 +1,4 @@
+import { aiFetch } from "@/services/ai/request";
 import type { ExtractedCheckinData } from "./conversational-checkin";
 
 export interface ExplicitFact {
@@ -57,7 +58,7 @@ export async function interpretNaturalInput(
   }
 
   try {
-    const res = await fetch("/api/ai/interpret", {
+    const res = await aiFetch("/api/ai/interpret", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, language, userContext }),

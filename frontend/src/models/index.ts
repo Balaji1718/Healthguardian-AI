@@ -76,6 +76,8 @@ export interface DailyCheckin {
   diastolicBP?: number | null | undefined;
   bloodGlucose?: number | null | undefined;
   bloodGlucoseUnit?: string | undefined;
+  glucoseContext?: "fasting" | "nonfasting" | "unknown" | undefined;
+  interpretationSource?: { provider: string; model: string; version: number } | null | undefined;
   notes?: string | undefined;
   observations?: HealthObservation[] | undefined;
   tags?: string[] | undefined;
@@ -100,6 +102,8 @@ export interface MedicalReport {
   verificationStatus: VerificationStatus;
   verifiedAt?: TS | undefined;
   localFileId: string;
+  possibleOmissionsAtExtraction?: number | undefined;
+  extractionSource?: { provider: string; model: string; version: number } | undefined;
   pageCount?: number | null | undefined;
   notes?: string | undefined;
 }

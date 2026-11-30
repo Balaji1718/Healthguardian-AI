@@ -1,6 +1,8 @@
+import { aiFetch } from "@/services/ai/request";
 type Message = { role: "system" | "user" | "assistant"; content: string };
 
 type AICompletionRequest = {
+  task?: "assistant" | "insights";
   messages: Message[];
   temperature?: number;
   maxTokens?: number;
@@ -21,7 +23,7 @@ export async function aiComplete(input: {
   data: AICompletionRequest;
 }): Promise<AICompletionResponse> {
   const started = Date.now();
-  const response = await fetch("/api/ai/complete", {
+  const response = await aiFetch("/api/ai/complete", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input.data),

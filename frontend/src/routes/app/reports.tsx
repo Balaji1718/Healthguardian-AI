@@ -40,9 +40,8 @@ import {
   checkinIdForDate,
   createReport,
   deleteReport,
-  saveResult,
+  confirmReportResults,
   updateReport,
-  syncReportToHealthRecords,
   toDate,
 } from "@/services/firebase/repositories";
 import type { MedicalReport, MedicalResult } from "@/models";
@@ -102,6 +101,7 @@ export function ReportsPage() {
   const [parsedWarnings, setParsedWarnings] = useState<string[]>([]);
   const [activeReport, setActiveReport] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [useRemote, setUseRemote] = useState(false);
 
   const upload = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,6 +121,9 @@ export function ReportsPage() {
       setErrors(next);
       return;
     }
+    setCandidates([]);
+    setActiveReport(null);
+    setParsedWarnings([]);
     setErrors({});
     setBusy(true);
     setProgress(5);
@@ -152,7 +155,7 @@ export function ReportsPage() {
       setProgressLabel(
         t("reports.understandingStructure") || "Understanding report structure & table layout...",
       );
-      const docOutcome = await understandMedicalReport(outcome.pages, meta);
+      const docOutcome = await understandMedicalReport(outcome.pages, meta, useRemote);
 
       // Phase 3: Organizing & Checking
       setProgress(85);
@@ -167,6 +170,8 @@ export function ReportsPage() {
       await updateReport(uid, reportId, {
         ocrStatus: docOutcome.candidates.length ? "completed" : "failed",
         pageCount: outcome.pages.length,
+        possibleOmissionsAtExtraction: docOutcome.possibleOmissions,
+        extractionSource: { provider: docOutcome.provider || "local", model: docOutcome.model || "rules", version: 1 },
       });
       await qc.invalidateQueries({ queryKey: ["reports"] });
 
@@ -180,7 +185,7 @@ export function ReportsPage() {
       );
     } catch (err) {
       if (uid && reportId) await updateReport(uid, reportId, { ocrStatus: "failed" });
-      if (uid && localFileId) await deleteLocalDocument(uid, localFileId);
+      if (uid && localFileId && !reportId) await deleteLocalDocument(uid, localFileId);
       toast.error(
         (err as Error).message ||
           t("reports.readingFailed") ||
@@ -209,24 +214,9 @@ export function ReportsPage() {
           userVerified: true,
           verifiedAt: new Date(),
         };
-        const savedId = await saveResult(uid, activeReport, resObj);
-        confirmedResults.push({ ...resObj, id: savedId });
+        confirmedResults.push(resObj);
       }
-
-      // Synchronize atomically into canonical healthRecords collection!
-      const reportDate = new Date(`${meta.reportDate}T00:00:00`);
-      await syncReportToHealthRecords(
-        uid,
-        activeReport,
-        reportDate,
-        confirmedResults,
-        meta.reportTitle,
-      );
-
-      await updateReport(uid, activeReport, {
-        verificationStatus: "verified",
-        verifiedAt: new Date(),
-      });
+      await confirmReportResults(uid, activeReport, confirmedResults);
 
       // Synchronize across all relevant query caches
       await qc.invalidateQueries({ queryKey: ["reports"] });
@@ -472,6 +462,11 @@ export function ReportsPage() {
           )}
         </div>
 
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={useRemote} disabled={busy} onChange={(e) => setUseRemote(e.target.checked)} />
+          {t("reports.remoteExtraction")}
+        </label>
+
         {progress !== null && (
           <div className="space-y-2 rounded-xl border bg-muted/40 p-3.5 shadow-2xs">
             <div className="flex items-center justify-between text-xs sm:text-sm font-medium text-primary">
@@ -499,7 +494,7 @@ export function ReportsPage() {
         </Button>
       </form>
 
-      {candidates.length > 0 && (
+      {activeReport && progress === null && (
         <ReportVerificationPanel
           candidates={candidates}
           reportTitle={meta.reportTitle || "Medical Report"}
@@ -510,6 +505,7 @@ export function ReportsPage() {
           busy={busy}
           onConfirmAll={handleConfirmVerifiedCandidates}
           onCancel={() => {
+            setActiveReport(null);
             setCandidates([]);
             setFile(null);
           }}
@@ -541,6 +537,9 @@ export function ReportsPage() {
                       {formatReportType(r.reportType, t)}
                     </p>
                   </div>
+                  {Boolean(r.possibleOmissionsAtExtraction) && (
+                    <span className="text-xs text-muted-foreground">{r.possibleOmissionsAtExtraction} possible omissions at extraction</span>
+                  )}
                   <Badge
                     variant={r.verificationStatus === "verified" ? "default" : "secondary"}
                     className="shrink-0 text-xs"
@@ -558,7 +557,7 @@ export function ReportsPage() {
                     className="min-h-[36px] flex-1 sm:flex-none text-xs"
                     onClick={() => void openLocal(r)}
                   >
-                    {t("preview.previewBtn") || "Open"}
+                    {t("folder.previewBtn")}
                   </Button>
                   <Button
                     variant="ghost"

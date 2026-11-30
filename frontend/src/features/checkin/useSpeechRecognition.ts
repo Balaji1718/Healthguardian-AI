@@ -1,3 +1,4 @@
+import { aiFetch } from "@/services/ai/request";
 import { useEffect, useRef, useState, useCallback } from "react";
 
 export interface SpeechLanguage {
@@ -163,7 +164,7 @@ export async function improveTranscriptWithLanguage(
   const clean = text.trim();
   if (!clean) return "";
   try {
-    const res = await fetch("/api/ai/improve-transcript", {
+    const res = await aiFetch("/api/ai/improve-transcript", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: clean, language: targetLanguage }),
@@ -175,9 +176,9 @@ export async function improveTranscriptWithLanguage(
       }
     }
   } catch {
-    // Fall back to local normalizeSpeechTranscript below
+    // Keep the original wording available for review.
   }
-  return normalizeSpeechTranscript(clean, targetLanguage);
+  return clean;
 }
 
 export interface UseSpeechRecognitionReturn {
@@ -332,15 +333,12 @@ export function useSpeechRecognition(): UseSpeechRecognitionReturn {
         }
 
         if (finalChunk) {
-          const cleanedFinal = normalizeSpeechTranscript(finalChunk, language);
-          updateLanguageFromText(cleanedFinal);
-          setTranscript((prev) => {
-            const merged = prev ? `${prev.trim()} ${cleanedFinal}`.trim() : cleanedFinal;
-            return normalizeSpeechTranscript(merged, language);
-          });
+          const words = finalChunk.trim();
+          updateLanguageFromText(words);
+          setTranscript((prev) => [prev.trim(), words].filter(Boolean).join(" "));
         }
 
-        const cleanedInterim = normalizeSpeechTranscript(interimChunk, language);
+        const cleanedInterim = interimChunk.trim();
         if (cleanedInterim) {
           updateLanguageFromText(cleanedInterim);
         }

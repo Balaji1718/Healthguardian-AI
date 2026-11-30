@@ -166,6 +166,7 @@ export function ReportVerificationPanel({
               numericValue: num,
               flag: nextFlag,
               userEdited: true,
+              userVerified: false,
               isAmbiguous: isStillAmbiguous,
               ambiguousFields: remainingAmbiguousFields,
               ambiguityReason: nextReason,
@@ -504,6 +505,15 @@ export function ReportVerificationPanel({
 
                   {/* Ambiguity notice */}
                   {c.isAmbiguous && (
+                    <label className="flex items-center gap-2 text-xs">
+                      <input type="checkbox" checked={c.userVerified} onChange={(e) => {
+                        const checked = e.target.checked;
+                        setCandidates((rows) => rows.map((row, i) => i === globalIdx ? { ...row, userVerified: checked } : row));
+                      }} />
+                      I checked the uncertain fields against the original report.
+                    </label>
+                  )}
+                  {c.isAmbiguous && (
                     <div className="space-y-1 pt-0.5">
                       <p className="text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-1 font-medium">
                         <AlertTriangle className="size-3 shrink-0" />
@@ -671,7 +681,7 @@ export function ReportVerificationPanel({
         <Button
           type="button"
           onClick={() => void onConfirmAll(candidates)}
-          disabled={busy || candidates.length === 0}
+          disabled={busy || candidates.length === 0 || candidates.some((c) => c.isAmbiguous && !c.userVerified)}
           className="w-full sm:w-auto h-10 text-xs font-semibold gap-2 shadow-sm"
         >
           <CheckCircle2 className="size-4" />

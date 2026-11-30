@@ -13,7 +13,9 @@ import {
   where,
   Timestamp,
   writeBatch,
+  runTransaction,
   type DocumentData,
+  type CollectionReference,
   type QueryDocumentSnapshot,
 } from "firebase/firestore";
 import { getDb } from "./config";
@@ -164,7 +166,8 @@ export async function getCheckin(uid: string, id: string): Promise<DailyCheckin 
 export async function saveCheckin(uid: string, date: Date, data: Partial<DailyCheckin>) {
   const id = checkinIdForDate(date);
   const existing = await getCheckin(uid, id).catch(() => null);
-  await setDoc(
+  const batch = writeBatch(getDb());
+  batch.set(
     doc(checkinsCol(uid), id),
     clean({
       ...data,
@@ -174,7 +177,8 @@ export async function saveCheckin(uid: string, date: Date, data: Partial<DailyCh
     }),
     { merge: true },
   );
-  await syncCheckinToHealthRecords(uid, id, date, data);
+  syncCheckinToHealthRecords(batch, uid, id, date, data);
+  await batch.commit();
   await syncCheckinToGoals(uid, date, data);
 
   // Proactive evaluation of adaptive notifications upon saving check-in
@@ -196,7 +200,8 @@ export async function listCheckins(uid: string, max = 60): Promise<DailyCheckin[
 
 /* ----------------------------- health records ----------------------------- */
 
-async function syncCheckinToHealthRecords(
+function syncCheckinToHealthRecords(
+  batch: ReturnType<typeof writeBatch>,
   uid: string,
   checkinId: string,
   date: Date,
@@ -207,14 +212,14 @@ async function syncCheckinToHealthRecords(
     ["sleep", data.sleepHours, "h"],
     ["water", data.waterGlasses, "glasses"],
     ["exercise", data.exerciseMinutes, "min"],
-    ["glucose", data.bloodGlucose, data.bloodGlucoseUnit ?? "mg/dL"],
+    ["glucose", data.bloodGlucose, data.bloodGlucoseUnit || ""],
     ["systolicBP", data.systolicBP, "mmHg"],
     ["diastolicBP", data.diastolicBP, "mmHg"],
   ];
-  const batch = writeBatch(getDb());
   for (const [metric, value, unit] of metrics) {
+    if (value === undefined) continue;
     const ref = doc(recordsCol(uid), `${checkinId}_${metric}`);
-    if (value === undefined || value === null || Number.isNaN(value)) {
+    if (value === null || Number.isNaN(value)) {
       // Deterministic record is purged if the metric was cleared to prevent stale records
       batch.delete(ref);
     } else {
@@ -224,13 +229,14 @@ async function syncCheckinToHealthRecords(
         numericValue: value,
         unit,
         sourceType: "daily_checkin",
+        ...(metric === "glucose" && { glucoseContext: data.glucoseContext ?? "unknown" }),
+        ...(data.verificationStatus && { verificationStatus: data.verificationStatus }),
         sourceId: checkinId,
         recordedAt: Timestamp.fromDate(date),
         createdAt: serverTimestamp(),
       });
     }
   }
-  await batch.commit();
 }
 
 export async function listHealthRecords(
@@ -323,21 +329,18 @@ export async function listVerifiedResults(uid: string, reportId: string): Promis
  * Synchronizes verified medical report biomarkers into the canonical healthRecords collection.
  * Maintains atomic synchronization and provenance across all HealthGuardian subsystems.
  */
-export async function syncReportToHealthRecords(
-  uid: string,
-  reportId: string,
-  reportDate: Date,
-  results: MedicalResult[],
-  reportTitle?: string,
-) {
-  const batch = writeBatch(getDb());
-  for (const r of results) {
-    if (!r.userVerified) continue;
-    const safeMetricKey = r.testName.replace(/[^a-zA-Z0-9_-]/g, "_").toLowerCase();
-    const ref = doc(recordsCol(uid), `${reportId}_${safeMetricKey}`);
-    batch.set(
-      ref,
-      clean({
+export async function confirmReportResults(uid: string, reportId: string, results: MedicalResult[]) {
+  const reportRef = doc(reportsCol(uid), reportId);
+  await runTransaction(getDb(), async (transaction) => {
+    const snapshot = await transaction.get(reportRef);
+    if (!snapshot.exists()) throw new Error("Report no longer exists.");
+    const report = snapshot.data() as MedicalReport;
+    if (report.verificationStatus === "verified") return;
+    for (const [index, r] of results.entries()) {
+      if (!r.userVerified) throw new Error("Report row requires confirmation.");
+      const rowId = "row-" + index;
+      transaction.set(doc(resultsCol(uid, reportId), rowId), clean({ ...r, createdAt: serverTimestamp() }));
+      transaction.set(doc(recordsCol(uid), reportId + "_" + rowId), clean({
         metric: r.testName,
         numericValue: r.numericValue ?? null,
         valueText: r.resultValue,
@@ -345,18 +348,18 @@ export async function syncReportToHealthRecords(
         referenceLow: r.referenceLow ?? null,
         referenceHigh: r.referenceHigh ?? null,
         referenceText: r.referenceText ?? "",
-        flag: r.flag ?? "normal",
+        flag: r.flag ?? "unknown",
         sourceType: "medical_report",
         sourceId: reportId,
-        sourceName: reportTitle || "Medical Report",
+        sourceName: report.reportTitle,
         sourcePage: r.sourcePage ?? 1,
         userVerified: true,
-        recordedAt: Timestamp.fromDate(reportDate),
+        recordedAt: report.reportDate,
         createdAt: serverTimestamp(),
-      }),
-    );
-  }
-  await batch.commit();
+      }));
+    }
+    transaction.update(reportRef, { verificationStatus: "verified", verifiedAt: serverTimestamp() });
+  });
 }
 
 /**
@@ -372,7 +375,7 @@ export async function listAllVerifiedResults(uid: string, max = 200): Promise<Me
       fbLimit(max),
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+    return snap.docs.filter((d) => d.get("userVerified") === true).map((d) => {
       const data = d.data() as HealthRecord;
       return {
         id: d.id,
@@ -383,7 +386,7 @@ export async function listAllVerifiedResults(uid: string, max = 200): Promise<Me
         referenceLow: data.referenceLow ?? null,
         referenceHigh: data.referenceHigh ?? null,
         referenceText: data.referenceText ?? "",
-        flag: data.flag ?? "normal",
+        flag: data.flag ?? "unknown",
         userVerified: true,
         sourcePage: data.sourcePage ?? 1,
         verifiedAt: data.recordedAt ? toDate(data.recordedAt) : undefined,
@@ -412,12 +415,17 @@ export async function listAssessments(uid: string, max = 20): Promise<RiskAssess
 
 /* ---------------------------------- goals --------------------------------- */
 
-export async function createGoal(uid: string, g: Goal) {
-  const ref = await addDoc(
-    goalsCol(uid),
-    clean({ ...g, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }),
-  );
+async function createFromAction(collection: CollectionReference, payload: DocumentData, operationId?: string) {
+  if (!operationId) return (await addDoc(collection, payload)).id;
+  const ref = doc(collection, operationId);
+  await runTransaction(getDb(), async (transaction) => {
+    if (!(await transaction.get(ref)).exists()) transaction.set(ref, payload);
+  });
   return ref.id;
+}
+
+export async function createGoal(uid: string, g: Goal, operationId?: string) {
+  return createFromAction(goalsCol(uid), clean({ ...g, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }), operationId);
 }
 
 export async function updateGoal(uid: string, id: string, data: Partial<Goal>) {
@@ -527,9 +535,8 @@ export async function syncCheckinToGoals(uid: string, _date: Date, data: Partial
 
 /* ------------------------------ notifications ----------------------------- */
 
-export async function createNotification(uid: string, n: AppNotification) {
-  const ref = await addDoc(notificationsCol(uid), clean({ ...n, createdAt: serverTimestamp() }));
-  return ref.id;
+export async function createNotification(uid: string, n: AppNotification, operationId?: string) {
+  return createFromAction(notificationsCol(uid), clean({ ...n, createdAt: serverTimestamp() }), operationId);
 }
 
 export async function listNotifications(uid: string, max = 50): Promise<AppNotification[]> {
@@ -607,12 +614,8 @@ export async function acknowledgeGuidance(uid: string, id: string) {
 
 /* ---------------------------- support requests ---------------------------- */
 
-export async function createSupportRequest(uid: string, r: SupportRequest) {
-  const ref = await addDoc(
-    supportCol(uid),
-    clean({ ...r, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }),
-  );
-  return ref.id;
+export async function createSupportRequest(uid: string, r: SupportRequest, operationId?: string) {
+  return createFromAction(supportCol(uid), clean({ ...r, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }), operationId);
 }
 
 export async function listSupportRequests(uid: string, max = 30): Promise<SupportRequest[]> {

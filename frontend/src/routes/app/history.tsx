@@ -1,3 +1,4 @@
+import { glucoseMgDl } from "@/core/glucose";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useMemo } from "react";
 import {
@@ -57,7 +58,7 @@ export function History() {
 
   const labRecords = useMemo(() => {
     return (healthRecordsData ?? []).filter((r) =>
-      Boolean(r && r.sourceType === "medical_report" && r.metric),
+      Boolean(r && r.sourceType === "medical_report" && r.userVerified === true && r.metric),
     );
   }, [healthRecordsData]);
 
@@ -72,6 +73,8 @@ export function History() {
 
   const biomarkerChartPoints = useMemo(() => {
     if (selectedBiomarker === "all") return [];
+    const units = new Set(filteredLabRecords.map((r) => r.unit?.trim()));
+    if (units.size !== 1 || !filteredLabRecords[0]?.unit?.trim()) return [];
     return [...filteredLabRecords]
       .reverse()
       .map((r) => {
@@ -111,7 +114,7 @@ export function History() {
           : "";
       return {
         date: formattedDate,
-        value: typeof c[metric] === "number" ? c[metric] : null,
+        value: metric === "bloodGlucose" ? glucoseMgDl(c) : c[metric] ?? null,
       };
     })
     .filter((p) => typeof p.value === "number");
@@ -122,7 +125,7 @@ export function History() {
     { key: "exerciseMinutes", label: `${t("dashboard.exercise")} (${t("dashboard.minutes")})` },
     { key: "weightKg", label: `${t("dashboard.weight")} (kg)` },
     { key: "systolicBP", label: t("dashboard.bloodPressure") },
-    { key: "bloodGlucose", label: t("dashboard.bloodGlucose") },
+    { key: "bloodGlucose", label: t("dashboard.bloodGlucose") + " (mg/dL)" },
   ] as const;
 
   const getSourceLabel = (src?: string) => {

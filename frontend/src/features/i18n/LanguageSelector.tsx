@@ -87,7 +87,7 @@ export function LanguageSelector({ variant = "header", className }: LanguageSele
         )}
       >
         <Globe className="size-3.5 text-primary" />
-        <span className="font-semibold text-foreground">{currentLanguageOption.nativeName}</span>
+        <span className={cn("font-semibold text-foreground", variant === "header" && "hidden min-[400px]:inline")}>{currentLanguageOption.nativeName}</span>
         <ChevronDown className={cn("size-3 transition-transform", isOpen && "rotate-180")} />
       </Button>
 

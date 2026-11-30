@@ -420,7 +420,7 @@ export interface DocumentExtractionResult {
     systolicBP?: number | null;
     diastolicBP?: number | null;
     bloodGlucose?: number | null;
-    bloodGlucoseUnit?: "mg/dL" | "mmol/L";
+    bloodGlucoseUnit?: "mg/dL" | "mmol/L" | undefined;
     wellbeing?: string | null;
     symptoms?: string[];
     tags?: string[];
@@ -603,10 +603,9 @@ export function extractDocumentCheckinData(
 
   // 7. Blood Glucose (fasting, random, postprandial) & Table parsing
   // Matches: "Glucose | 104 | mg/dL" or "Blood Glucose: 104 mg/dL" or "Glucose: 1O4 mg/dL" (OCR typo with 'O')
-  const glucoseMatch =
-    norm.match(
-      /(?:fasting\s*glucose|blood\s*glucose|glucose|fbs|rbs|ppbs|sugar)\s*[:|=|\t|]+\s*(\d{2,3}(?:\.\d+)?)\s*(mg\/dl|mmol\/l)?/i,
-    ) || norm.match(/(?:glucose|fbs)\s*\|\s*(\d{2,3}(?:\.\d+)?)\s*\|\s*(mg\/dl|mmol\/l)?/i);
+  const glucoseMatch = norm.match(
+    /(?:fasting\s*glucose|blood\s*glucose|glucose|fbs|rbs|ppbs|sugar)\s*[:|=\t]+\s*(\d{1,3}(?:\.\d+)?)(?![\d.oO])\s*\|?\s*(mg\/dl|mmol\/l)?/i,
+  );
 
   const ocrTypoMatch = norm.match(
     /(?:fasting\s*glucose|blood\s*glucose|glucose)\s*[:|=|\t|]+\s*([0-9oO]{2,3})\s*(mg\/dl|mmol\/l)?/i,
@@ -614,7 +613,7 @@ export function extractDocumentCheckinData(
 
   if (glucoseMatch && glucoseMatch[1]) {
     res.data.bloodGlucose = Number(glucoseMatch[1]);
-    res.data.bloodGlucoseUnit = glucoseMatch[2]?.toLowerCase() === "mmol/l" ? "mmol/L" : "mg/dL";
+    res.data.bloodGlucoseUnit = glucoseMatch[2] ? (glucoseMatch[2].toLowerCase() === "mmol/l" ? "mmol/L" : "mg/dL") : undefined;
     res.fieldConfidence["bloodGlucose"] = "high";
     res.extractedCount++;
   } else if (ocrTypoMatch && ocrTypoMatch[1] && /[oO]/.test(ocrTypoMatch[1])) {
@@ -622,7 +621,7 @@ export function extractDocumentCheckinData(
     const corrected = Number(ocrTypoMatch[1].replace(/o/gi, "0"));
     if (!Number.isNaN(corrected) && corrected > 30 && corrected < 600) {
       res.data.bloodGlucose = corrected;
-      res.data.bloodGlucoseUnit = "mg/dL";
+      res.data.bloodGlucoseUnit = ocrTypoMatch[2] ? (ocrTypoMatch[2].toLowerCase() === "mmol/l" ? "mmol/L" : "mg/dL") : undefined;
       res.fieldConfidence["bloodGlucose"] = "medium";
       res.isAmbiguous = true;
       res.ambiguityReasons.push(

@@ -23,12 +23,12 @@ import {
   listResults,
   listVerifiedResults,
   listAllVerifiedResults,
-  saveAssessment,
   toDate,
 } from "@/services/firebase/repositories";
 
 export interface ToolContext {
   uid: string;
+  operationId?: string;
 }
 
 export interface ToolResult {
@@ -68,6 +68,8 @@ function minimalCheckin(c: DailyCheckin) {
     systolicBP: c.systolicBP ?? null,
     diastolicBP: c.diastolicBP ?? null,
     bloodGlucose: c.bloodGlucose ?? null,
+    bloodGlucoseUnit: c.bloodGlucoseUnit || null,
+    glucoseContext: c.glucoseContext ?? "unknown",
   };
 }
 
@@ -155,7 +157,7 @@ export const TOOLS: ToolDefinition[] = [
         metric || undefined,
         Math.min(200, num(args["limit"], 60)),
       );
-      const data = records.map((r) => ({
+      const data = records.filter((r) => r.sourceType !== "medical_report" || r.userVerified === true).map((r) => ({
         metric: r.metric,
         value: r.numericValue ?? r.valueText ?? null,
         unit: r.unit ?? "",
@@ -165,7 +167,7 @@ export const TOOLS: ToolDefinition[] = [
         reference:
           r.referenceText ||
           (r.referenceLow != null ? `${r.referenceLow} - ${r.referenceHigh}` : ""),
-        flag: r.flag || "normal",
+        flag: r.flag || "unknown",
       }));
       return {
         ok: true,
@@ -244,7 +246,7 @@ export const TOOLS: ToolDefinition[] = [
         reference:
           r.referenceText ||
           (r.referenceLow != null ? `${r.referenceLow} - ${r.referenceHigh}` : ""),
-        flag: r.flag || "normal",
+        flag: r.flag || "unknown",
         page: r.sourcePage ?? 1,
         date: r.verifiedAt ? toDate(r.verifiedAt)?.toISOString().slice(0, 10) : undefined,
       }));
@@ -332,19 +334,16 @@ export const TOOLS: ToolDefinition[] = [
   {
     name: "calculateRisk",
     description:
-      "Deterministic risk assessment + general health score. Args: { persist?: boolean }",
-    args: '{ "persist": false }',
+      "Read the deterministic risk assessment and general health score.",
+    args: "{}",
     readOrWrite: "read",
     authorizationRequired: true,
-    async run({ uid }, args) {
+    async run({ uid }) {
       const checkins = await listCheckins(uid, 60);
       const verifiedResults = await listAllVerifiedResults(uid, 100);
       const patterns = detectPatterns(checkins, verifiedResults);
       const score = calculateHealthScore(checkins, patterns);
       const assessments = buildAssessments(patterns, checkins.map((c) => c.id!).filter(Boolean));
-      if (args["persist"] === true) {
-        for (const a of assessments) await saveAssessment(uid, a);
-      }
       return {
         ok: true,
         data: { score, assessments, algorithmVersion: ALGORITHM_VERSION },
@@ -384,7 +383,7 @@ export const TOOLS: ToolDefinition[] = [
     readOrWrite: "write",
     requiresConfirmation: true,
     authorizationRequired: true,
-    async run({ uid }, args) {
+    async run({ uid, operationId }, args) {
       const title = str(args["title"]);
       if (!title)
         return { ok: false, data: null, summary: "A goal title is required.", error: "bad_args" };
@@ -399,7 +398,7 @@ export const TOOLS: ToolDefinition[] = [
         status: "active",
         progressValue: 0,
       };
-      const id = await createGoal(uid, goal);
+      const id = await createGoal(uid, goal, operationId);
       return { ok: true, data: { id }, summary: `Goal "${title}" created.` };
     },
   },
@@ -430,7 +429,7 @@ export const TOOLS: ToolDefinition[] = [
     readOrWrite: "write",
     requiresConfirmation: true,
     authorizationRequired: true,
-    async run({ uid }, args) {
+    async run({ uid, operationId }, args) {
       const title = str(args["title"]);
       if (!title)
         return { ok: false, data: null, summary: "A title is required.", error: "bad_args" };
@@ -445,7 +444,7 @@ export const TOOLS: ToolDefinition[] = [
           ? str(args["priority"])
           : "low") as "low" | "medium" | "high",
         status: "pending",
-      });
+      }, operationId);
       return { ok: true, data: { id }, summary: `Reminder "${title}" created.` };
     },
   },
@@ -477,7 +476,7 @@ export const TOOLS: ToolDefinition[] = [
     readOrWrite: "write",
     requiresConfirmation: true,
     authorizationRequired: true,
-    async run({ uid }, args) {
+    async run({ uid, operationId }, args) {
       const reason = str(args["reason"]);
       if (!reason)
         return { ok: false, data: null, summary: "A reason is required.", error: "bad_args" };
@@ -489,7 +488,7 @@ export const TOOLS: ToolDefinition[] = [
         priority: (["low", "normal", "high"].includes(str(args["priority"]))
           ? str(args["priority"])
           : "normal") as "low" | "normal" | "high",
-      });
+      }, operationId);
       return { ok: true, data: { id }, summary: "Support request created." };
     },
   },
