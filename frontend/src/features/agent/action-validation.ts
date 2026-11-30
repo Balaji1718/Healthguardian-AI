@@ -56,6 +56,7 @@ const toolArgumentSchemas: Record<string, z.ZodType<Record<string, unknown>>> = 
     .strict(),
   createNotification: z
     .object({
+      scheduledAt: z.string().datetime({ offset: true }).refine(value => Date.parse(value) > Date.now() && Date.parse(value) <= Date.now() + 30 * 86400000, "Choose a time within the next 30 days").optional(),
       title: z.string().min(1).max(160),
       message: z.string().max(160).optional(),
       type: z.string().min(1).optional(),

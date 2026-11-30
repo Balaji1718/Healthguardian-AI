@@ -1,3 +1,4 @@
+import { enqueueNotification, drainNotifications, nextReminderTime } from './notification-jobs.js';
 import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'node:fs/promises';
@@ -292,152 +293,119 @@ async function authenticateNotificationRequest(req, res, next) {
     }
   }
 
-  // Allow local mock/development if Firebase admin credentials are not configured
-  if (!isProduction && !process.env.FIREBASE_SERVICE_ACCOUNT_PATH && !process.env.FIREBASE_PRIVATE_KEY) {
-    return next();
-  }
-
   return res.status(401).json({ ok: false, error: 'Unauthorized: missing or invalid authentication token.' });
 }
 
-app.post('/api/notifications/send', authenticateNotificationRequest, async (req, res) => {
-  const { uid, title, body, data } = req.body ?? {};
-  if (typeof uid !== 'string' || typeof title !== 'string' || typeof body !== 'string') {
-    return res.status(400).json({ ok: false, error: 'uid, title, and body are required.' });
-  }
+async function queueDirectPush(req, res) {
+  const { uid, title, body } = req.body || {};
+  if (![uid, title, body].every(v => typeof v === 'string' && v.length > 0 && v.length <= 300)) return res.sendStatus(400);
   try {
-    return res.status(200).json({ ok: true, ...(await sendUserPush(uid, title, body, data)) });
-  } catch {
-    return res.status(502).json({ ok: false, error: 'Push delivery failed.' });
-  }
-});
-
-app.post('/api/notifications/dispatch-push', authenticateNotificationRequest, async (req, res) => {
-  const { uid, title, body, data } = req.body ?? {};
-  if (typeof uid !== 'string' || typeof title !== 'string' || typeof body !== 'string') {
-    return res.status(400).json({ ok: false, error: 'uid, title, and body are required.' });
-  }
-  try {
-    const pushResult = await sendUserPush(uid, title, body, data);
-    return res.status(200).json({ ok: true, ...pushResult });
-  } catch (err) {
-    return res.status(502).json({ ok: false, error: 'Push delivery failed: ' + err.message });
-  }
-});
+    const key = createHash('sha256').update(title + ':' + body + ':' + Math.floor(Date.now()/60000)).digest('hex');
+    const id = await enqueueNotification(uid, { eventKey: key, title, message: body, type: 'reminder', category: 'general', priority: 'low' });
+    res.json({ ok: true, accepted: true, id });
+    void drainNotifications().catch(console.error);
+  } catch { res.sendStatus(503); }
+}
+app.post('/api/notifications/send', authenticateNotificationRequest, queueDirectPush);
+app.post('/api/notifications/dispatch-push', authenticateNotificationRequest, queueDirectPush);
 
 app.post('/api/notifications/register-token', authenticateNotificationRequest, async (req, res) => {
-  const { uid, token } = req.body ?? {};
-  if (typeof uid !== 'string' || typeof token !== 'string') {
-    return res.status(400).json({ ok: false, error: 'uid and token are required.' });
-  }
+  const { uid, token, origin } = req.body || {};
+  if (typeof uid !== 'string' || typeof token !== 'string' || !token || token.length > 4096 || typeof origin !== 'string' || origin !== req.get('origin')) return res.sendStatus(400);
   try {
     const { getFirestore } = await import('firebase-admin/firestore');
-    const db = getFirestore();
-    await db.collection('users').doc(uid).collection('deviceTokens').doc(token).set({
-      token,
-      platform: 'web',
-      updatedAt: new Date(),
-    }, { merge: true });
-    return res.status(200).json({ ok: true, registered: true });
-  } catch (err) {
-    return res.status(500).json({ ok: false, error: err.message });
+    const db = getFirestore(getAdminApp());
+    const owner = db.collection('pushTokenOwners').doc(createHash('sha256').update(token).digest('hex'));
+    await db.runTransaction(async tx => {
+      const previous = await tx.get(owner);
+      if (previous.exists && previous.data().uid !== uid) tx.delete(db.collection('users').doc(previous.data().uid).collection('deviceTokens').doc(token));
+      tx.set(owner, { uid });
+      tx.set(db.collection('users').doc(uid).collection('deviceTokens').doc(token), { token, origin, updatedAt: new Date() });
+      tx.set(db.collection('notificationControls').doc(uid), { preferredToken: token }, { merge: true });
+    });
+    res.json({ ok: true });
+  } catch { res.sendStatus(503); }
+});
+app.post('/api/notifications/unregister-token', authenticateNotificationRequest, async (req, res) => {
+  const { token } = req.body || {};
+  if (!req.user || typeof token !== 'string' || !token || token.length > 4096) return res.sendStatus(400);
+  try {
+    const { getFirestore } = await import('firebase-admin/firestore');
+    await getFirestore(getAdminApp()).collection('users').doc(req.user.uid).collection('deviceTokens').doc(token).delete();
+    res.json({ ok: true });
+  } catch { res.sendStatus(503); }
+});
+
+app.post('/api/notifications/clear-schedules', authenticateNotificationRequest, async (req, res) => {
+  if (!req.user) return res.sendStatus(401);
+  try {
+    const { getFirestore } = await import('firebase-admin/firestore');
+    const db = getFirestore(getAdminApp());
+    await db.collection('notificationSchedules').doc(req.user.uid).delete();
+    for (;;) {
+      const jobs = await db.collection('notificationJobs').where('uid', '==', req.user.uid).limit(250).get();
+      if (jobs.empty) break;
+      const batch = db.batch();
+      jobs.docs.forEach(doc => batch.delete(doc.ref));
+      await batch.commit();
+    }
+    res.json({ ok: true });
+  } catch { res.sendStatus(503); }
+});
+
+app.get('/api/notifications/reminder', authenticateNotificationRequest, async (req, res) => {
+  try {
+    const { getFirestore } = await import('firebase-admin/firestore');
+    const doc = await getFirestore(getAdminApp()).collection('notificationSchedules').doc(req.user.uid).get();
+    res.json({ ok: true, schedule: doc.exists ? doc.data() : null });
+  } catch { res.sendStatus(503); }
+});
+app.post('/api/notifications/reminder', authenticateNotificationRequest, async (req, res) => {
+  const { time, timezone, enabled } = req.body || {};
+  if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time) || typeof timezone !== 'string' || typeof enabled !== 'boolean' || !req.user) return res.sendStatus(400);
+  let dueAt;
+  try { dueAt = enabled ? nextReminderTime(time, timezone) : new Date('9999-01-01'); }
+  catch { return res.status(400).json({ error: 'Invalid timezone' }); }
+  try {
+    const { getFirestore } = await import('firebase-admin/firestore');
+    await getFirestore(getAdminApp()).collection('notificationSchedules').doc(req.user.uid).set({ time, timezone, enabled, dueAt });
+    res.json({ ok: true });
+  } catch { res.sendStatus(503); }
+});
+
+app.post('/api/notifications/events', authenticateNotificationRequest, async (req, res) => {
+  const { uid, title, message, eventKey, type = 'reminder', category = 'general', priority = 'low', dueAt } = req.body || {};
+  if (![uid, title, message, eventKey, type, category].every(v => typeof v === 'string' && v.length > 0 && v.length <= 300)
+      || !['low', 'medium', 'high'].includes(priority)
+      || (dueAt != null && (!Number.isFinite(dueAt) || dueAt < Date.now() || dueAt > Date.now() + 30 * 86400000))) {
+    return res.status(400).json({ ok: false, error: 'Invalid notification' });
   }
+  try {
+    const id = await enqueueNotification(uid, { title, message, eventKey, type, category, priority, dueAt });
+    res.json({ ok: true, id });
+    void drainNotifications().catch(console.error);
+  } catch { res.status(503).json({ ok: false, error: 'Notification could not be queued' }); }
+});
+
+// An external scheduler must call this while the web service is asleep.
+app.post('/api/notifications/process-due', async (req, res) => {
+  if (!process.env.FCM_INTERNAL_SECRET || req.get('x-fcm-internal-secret') !== process.env.FCM_INTERNAL_SECRET) return res.sendStatus(401);
+  try { await drainNotifications(); res.json({ ok: true }); }
+  catch { res.status(503).json({ ok: false }); }
 });
 
 app.post('/api/notifications/schedule-test-push', authenticateNotificationRequest, async (req, res) => {
-  const { uid, delaySeconds = 10, lang = 'en' } = req.body ?? {};
-  if (typeof uid !== 'string') {
-    return res.status(400).json({ ok: false, error: 'uid is required.' });
-  }
-
-  const titles = {
-    en: 'HealthGuardian AI Background Alert',
-    ta: 'HealthGuardian AI பின்னணி எச்சரிக்கை',
-    hi: 'HealthGuardian AI पृष्ठभूमि चेतावनी',
-  };
-  const bodies = {
-    en: 'FCM push delivered successfully while the app was closed from recent apps!',
-    ta: 'செயலி மூடப்பட்டிருந்தாலும் FCM புஷ் வெற்றிகரமாக வழங்கப்பட்டது!',
-    hi: 'ऐप बंद होने पर भी FCM पुश सफलतापूर्वक प्राप्त हुआ!',
-  };
-
-  const title = titles[lang] || titles.en;
-  const body = bodies[lang] || bodies.en;
-  const delay = Math.max(1, Math.min(60, Number(delaySeconds) || 10));
-
-  // Durable tracking: Write scheduled record to Firestore
-  let scheduledDocId = null;
+  const { uid, delaySeconds = 10 } = req.body || {};
+  if (typeof uid !== 'string' || !uid) return res.sendStatus(400);
   try {
-    const { getFirestore } = await import('firebase-admin/firestore');
-    const db = getFirestore();
-    const scheduledRef = await db.collection('users').doc(uid).collection('scheduledNotifications').add({
-      type: 'test_alert',
-      title,
-      body,
-      status: 'scheduled',
-      scheduledFor: new Date(Date.now() + delay * 1000),
-      createdAt: new Date(),
-      delaySeconds: delay,
-    });
-    scheduledDocId = scheduledRef.id;
-  } catch (err) {
-    console.warn('[Scheduled Push] Could not write durable scheduled record:', err.message);
-  }
-
-  res.status(200).json({
-    ok: true,
-    scheduled: true,
-    scheduledId: scheduledDocId,
-    delaySeconds: delay,
-    message: `Server scheduled FCM push in ${delay}s. You can now close or clear the app from Recent Apps!`,
-  });
-
-  setTimeout(async () => {
-    let pushResult = null;
-    try {
-      // 1. Record in-app notification in Firestore so it appears in the notification center
-      const { getFirestore } = await import('firebase-admin/firestore');
-      const db = getFirestore();
-      await db.collection('users').doc(uid).collection('notifications').add({
-        type: 'reminder',
-        category: 'lifestyle',
-        title,
-        message: body,
-        priority: 'low',
-        status: 'delivered',
-        deliveredAt: new Date(),
-        createdAt: new Date(),
-      });
-
-      // 2. Dispatch real FCM push to all registered devices (wakes lock screen and notification tray)
-      pushResult = await sendUserPush(uid, title, body, {
-        type: 'test_alert',
-        scheduled: 'true',
-        deliveredAt: new Date().toISOString(),
-      });
-
-      if (scheduledDocId) {
-        await db.collection('users').doc(uid).collection('scheduledNotifications').doc(scheduledDocId).update({
-          status: pushResult?.delivered ? 'delivered' : 'failed',
-          deliveredAt: new Date(),
-          deliveryResult: pushResult,
-        });
-      }
-    } catch (err) {
-      console.warn('Scheduled push error:', err.message);
-      if (scheduledDocId) {
-        try {
-          const { getFirestore } = await import('firebase-admin/firestore');
-          const db = getFirestore();
-          await db.collection('users').doc(uid).collection('scheduledNotifications').doc(scheduledDocId).update({
-            status: 'failed',
-            error: err.message,
-          });
-        } catch {}
-      }
-    }
-  }, delay * 1000);
+    const id = await enqueueNotification(uid, { eventKey: `test:${Math.floor(Date.now()/60000)}`,
+      title: 'HealthGuardian background test', message: 'Background push test. Open HealthGuardian to review.',
+      type: 'test_alert', category: 'general', priority: 'low',
+      dueAt: Date.now() + Math.max(1, Math.min(60, Number(delaySeconds) || 10)) * 1000 });
+    res.json({ ok: true, scheduled: true, scheduledId: id });
+  } catch { res.status(503).json({ ok: false, error: 'Could not persist reminder' }); }
 });
+setInterval(() => void drainNotifications().catch(console.error), 15000).unref();
 
 app.get('/api/ai/diagnostics', async (_req, res, next) => {
   try {

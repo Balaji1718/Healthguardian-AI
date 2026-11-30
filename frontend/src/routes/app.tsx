@@ -46,7 +46,7 @@ function AppLayout() {
     if (user?.uid) {
       void listCheckins(user.uid, 30)
         .then((checkins) => {
-          if (checkins.length) void syncAdaptiveNotifications(user.uid, checkins);
+          if (checkins.length) void syncAdaptiveNotifications(user.uid, checkins).catch(console.warn);
         })
         .catch(() => {});
     }

@@ -13,53 +13,15 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 
+// Notification payloads are displayed once by Firebase. Data-only messages use this handler.
 messaging.onBackgroundMessage((payload) => {
-  const title = payload.notification?.title || payload.data?.title || "HealthGuardian AI";
-  const body = payload.notification?.body || payload.data?.body || "You have a new health update.";
-  const origin = self.location.origin;
-  const iconUrl = new URL("/pwa-192.png", origin).href;
-  self.registration.showNotification(title, {
-    body,
-    icon: iconUrl,
-    badge: iconUrl,
-    vibrate: [200, 100, 200],
-    requireInteraction: true,
-    tag: payload.data?.tag || "healthguardian-alert",
-    data: payload.data || { url: "/app/notifications" },
+  if (payload.notification) return;
+  return self.registration.showNotification(payload.data?.title || "HealthGuardian AI", {
+    body: payload.data?.body || "Open HealthGuardian to review your update.",
+    icon: "/pwa-192.png",
+    tag: payload.data?.eventId || "healthguardian-update",
+    data: { url: payload.data?.url || "/app/notifications" },
   });
-});
-
-// Native background push handler (wakes device when app is closed / killed from recent apps)
-self.addEventListener("push", (event) => {
-  let data = {};
-  if (event.data) {
-    try {
-      data = event.data.json();
-    } catch {
-      data = { body: event.data.text() };
-    }
-  }
-  const title = data.notification?.title || data.data?.title || data.title || "HealthGuardian AI";
-  const body =
-    data.notification?.body ||
-    data.data?.body ||
-    data.body ||
-    "You have a new health reminder or alert.";
-  const clickUrl = data.data?.url || data.fcmOptions?.link || "/app/notifications";
-  const origin = self.location.origin;
-  const iconUrl = new URL("/pwa-192.png", origin).href;
-
-  event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      icon: iconUrl,
-      badge: iconUrl,
-      vibrate: [200, 100, 200],
-      requireInteraction: true,
-      tag: data.data?.tag || data.tag || "healthguardian-alert",
-      data: { url: clickUrl, ...(data.data || {}) },
-    }),
-  );
 });
 
 self.addEventListener("notificationclick", (event) => {
@@ -67,7 +29,9 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil(
     clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
       const existing = clientList.find((client) => "focus" in client);
-      if (existing) return existing.focus();
+      if (existing) {
+        return existing.navigate(new URL("/app/notifications", self.location.origin).href).then((client) => client?.focus());
+      }
       return clients.openWindow("/app/notifications");
     }),
   );

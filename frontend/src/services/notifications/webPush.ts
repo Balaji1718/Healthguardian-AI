@@ -6,12 +6,23 @@ import {
   type MessagePayload,
 } from "firebase/messaging";
 import { getFirebaseApp } from "@/services/firebase/config";
-import { saveDeviceToken } from "@/services/firebase/repositories";
+
 import { getCurrentUserIdToken } from "@/services/firebase/auth";
 
-const vapidKey =
-  (import.meta.env["VITE_FIREBASE_VAPID_KEY"] as string | undefined) ||
-  "BJxNK47Xb8JEcj6Ut7IrngcjbGJWWyO1sjp5nyx_xN2gOFBP6CiKy-LrJKEBzKr3LEKUJolBj8Pbxp1Nwsq3ZQM";
+const vapidKey = import.meta.env["VITE_FIREBASE_VAPID_KEY"] as string | undefined;
+const TOKEN_KEY = "hg_push_token";
+export async function unsubscribeWebPush() {
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (!token) return;
+  const idToken = await getCurrentUserIdToken();
+  const res = await fetch("/api/notifications/unregister-token", {
+    method: "POST", signal: AbortSignal.timeout(10000),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken || ""}` },
+    body: JSON.stringify({ token }),
+  });
+  if (!res.ok) throw new Error("Could not unsubscribe device");
+  localStorage.removeItem(TOKEN_KEY);
+}
 
 export async function registerWebPush(uid: string): Promise<{
   ok: boolean;
@@ -28,7 +39,7 @@ export async function registerWebPush(uid: string): Promise<{
   if (permission !== "granted") return { ok: false, reason: "permission_not_granted" };
 
   try {
-    const registration = await navigator.serviceWorker.ready;
+    const registration = await Promise.race([navigator.serviceWorker.ready, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Service worker unavailable")), 5000))]);
     const messaging = getMessaging(getFirebaseApp());
     const token = await getToken(messaging, {
       vapidKey,
@@ -37,28 +48,14 @@ export async function registerWebPush(uid: string): Promise<{
 
     if (!token) return { ok: false, reason: "token_unavailable" };
 
-    // 1. Client-side Firestore token persistence
-    try {
-      await saveDeviceToken(uid, token);
-    } catch (e) {
-      console.warn("Client Firestore token save error:", e);
-    }
-
-    // 2. Server-side Firebase Admin persistence (bypasses any client rule limits)
-    try {
-      const idToken = await getCurrentUserIdToken();
-      await fetch("/api/notifications/register-token", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-        },
-        body: JSON.stringify({ uid, token }),
-      });
-    } catch (e) {
-      console.warn("Server token registration error:", e);
-    }
-
+    const idToken = await getCurrentUserIdToken();
+    const res = await fetch("/api/notifications/register-token", {
+      method: "POST", signal: AbortSignal.timeout(10000),
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken || ""}` },
+      body: JSON.stringify({ uid, token, origin: window.location.origin }),
+    });
+    if (!res.ok) throw new Error("Server registration failed");
+    localStorage.setItem(TOKEN_KEY, token);
     return { ok: true, token };
   } catch (error) {
     console.warn("Web push registration failed:", error);

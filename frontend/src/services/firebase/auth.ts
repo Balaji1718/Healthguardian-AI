@@ -42,7 +42,11 @@ export async function login(email: string, password: string) {
   return cred.user;
 }
 
-export const logout = () => signOut(getFirebaseAuth());
+export const logout = async () => {
+  const { unsubscribeWebPush } = await import("@/services/notifications/webPush");
+  await unsubscribeWebPush();
+  await signOut(getFirebaseAuth());
+};
 
 export async function sendPasswordResetOtp(email: string) {
   const res = await fetch("/api/auth/otp/send", {
@@ -98,6 +102,8 @@ export async function deleteAccount(password: string) {
   if (!user?.email) throw new Error("Not signed in");
   const cred = EmailAuthProvider.credential(user.email, password);
   await reauthenticateWithCredential(user, cred);
+  const { unsubscribeWebPush } = await import("@/services/notifications/webPush");
+  await unsubscribeWebPush();
   await deleteUser(user);
 }
 

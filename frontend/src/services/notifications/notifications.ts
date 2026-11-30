@@ -8,15 +8,8 @@ import { getCurrentUserIdToken } from "@/services/firebase/auth";
 import type { AppNotification } from "@/models";
 import type { DetectedPattern } from "@/features/healthRisk/engine";
 
-/**
- * Notification strategy (free-tier, no Cloud Functions):
- * - in-app notification centre (always works)
- * - browser Notification API when the user grants permission
- * - event-driven: created when the app detects something while it is open
- *
- * TODO (limitation): true server-pushed background notifications need FCM +
- * a server to send them. Without paid/always-on infrastructure the app does
- * NOT claim 24/7 monitoring; reminders surface in-app and when the app is open.
+/** Notifications are persisted and deduplicated by the backend before push delivery.
+ * The queue requires an external scheduler when hosting can sleep.
  */
 
 export function notificationPermission(): NotificationPermission | "unsupported" {
@@ -35,7 +28,7 @@ export async function requestNotificationPermission(): Promise<
   }
 }
 
-const APP_NOTIFICATION_ICON = "/pwa-192x192.png";
+const APP_NOTIFICATION_ICON = "/pwa-192.png";
 
 export async function showBrowserNotification(title: string, body: string): Promise<boolean> {
   if (typeof window === "undefined" || typeof Notification === "undefined") return false;
@@ -44,7 +37,7 @@ export async function showBrowserNotification(title: string, body: string): Prom
   // 1. Try Service Worker showNotification (works on mobile Chrome, Android PWA, modern mobile browsers)
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
     try {
-      const reg = await navigator.serviceWorker.ready;
+      const reg = await Promise.race([navigator.serviceWorker.ready, new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000))]);
       if (reg && typeof reg.showNotification === "function") {
         await reg.showNotification(title, {
           body,
@@ -95,6 +88,7 @@ export async function dispatchServerPush(
         "Content-Type": "application/json",
         ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
       },
+      signal: AbortSignal.timeout(15000),
       body: JSON.stringify({ uid, title, body, data }),
     });
     if (!res.ok) {
@@ -134,18 +128,18 @@ export async function pushNotification(
   uid: string,
   n: Omit<AppNotification, "status"> & { status?: AppNotification["status"] },
 ) {
-  const serverPush = await dispatchServerPush(uid, n.title, n.message, {
-    type: n.type || "health_alert",
-    url: "/app/notifications",
+  const idToken = await getCurrentUserIdToken();
+  const res = await fetch("/api/notifications/events", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken || ""}` },
+    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({ uid, title: n.title, message: n.message, type: n.type,
+      category: n.category, priority: n.priority,
+      dueAt: n.scheduledAt ? new Date(n.scheduledAt as Date).getTime() : undefined,
+      eventKey: n.id || `${n.type}:${n.category}:${checkinIdForDate(new Date())}` }),
   });
-  const localDelivered = await showBrowserNotification(n.title, n.message);
-  const delivered = Boolean(serverPush.delivered || localDelivered);
-
-  return createNotification(uid, {
-    ...n,
-    status: delivered ? "delivered" : (n.status ?? "pending"),
-    ...(delivered ? { deliveredAt: new Date() } : {}),
-  } as AppNotification);
+  if (!res.ok) throw new Error(`Notification save failed: ${res.status}`);
+  return (await res.json()).id as string;
 }
 
 export async function sendTestNotification(uid: string, lang = "en"): Promise<boolean> {
@@ -171,7 +165,7 @@ export async function sendTestNotification(uid: string, lang = "en"): Promise<bo
   });
 
   // 2. Also trigger local browser notification for immediate active window response
-  const localDelivered = await showBrowserNotification(title, message);
+  const localDelivered = serverPush.ok ? false : await showBrowserNotification(title, message);
   const delivered = Boolean(serverPush.delivered || localDelivered);
 
   if (uid) {
@@ -211,7 +205,7 @@ export async function syncPatternNotifications(uid: string, patterns: DetectedPa
   } catch {
     seen = {};
   }
-  for (const p of patterns.filter((x) => x.severity >= 1)) {
+  for (const p of patterns.filter((x) => x.severity >= 1).sort((a,b) => b.severity-a.severity).slice(0, 1)) {
     const key = `${uid}:${p.factor}`;
     if (seen[key] === today) continue;
     seen[key] = today;

@@ -109,8 +109,8 @@ function Dashboard() {
 
   useEffect(() => {
     if (uid) {
-      if (patterns.length) void syncPatternNotifications(uid, patterns);
-      if (checkins.length) void syncAdaptiveNotifications(uid, checkins);
+      if (patterns.length) void syncPatternNotifications(uid, patterns).catch(console.warn);
+      if (checkins.length) void syncAdaptiveNotifications(uid, checkins).catch(console.warn);
     }
   }, [uid, patterns, checkins]);
 

@@ -109,7 +109,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           payload.notification?.body || payload.data?.["body"] || "You have a new health alert.";
 
         // Audio & vibration alert
-        void showBrowserNotification(title, body);
+        // Foreground delivery uses the in-app toast; Firebase owns background display.
 
         // In-app interactive toast
         toast.info(title, {

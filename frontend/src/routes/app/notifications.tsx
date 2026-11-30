@@ -1,3 +1,4 @@
+import { getCurrentUserIdToken } from "@/services/firebase/auth";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -167,7 +168,7 @@ function NotificationsPage() {
         <div className="flex items-center gap-1.5">
           <ContextualHelp content="Alerts are for awareness, not emergency monitoring. Notifications never expose private clinical details." />
 
-          {notificationState === "default" && (
+          {notificationState !== "denied" && notificationState !== "unsupported" && (
             <Button
               variant="default"
               size="sm"
@@ -194,7 +195,7 @@ function NotificationsPage() {
               variant="outline"
               className="text-[11px] text-success border-success/30 bg-success/5 gap-1"
             >
-              <Check className="size-3" /> Alerts active
+              <Check className="size-3" /> Browser permission granted
             </Badge>
           )}
         </div>
@@ -229,6 +230,8 @@ function NotificationsPage() {
           </div>
         </div>
       )}
+
+      <DailyReminderSettings />
 
       {/* Mobile Filter Tabs & Bulk Actions Bar */}
       <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar py-0.5">
@@ -419,4 +422,42 @@ function NotificationsPage() {
       <Disclaimer />
     </div>
   );
+}
+
+function DailyReminderSettings() {
+  const [time, setTime] = useState("20:00");
+  const [enabled, setEnabled] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [timezone, setTimezone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone);
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const token = await getCurrentUserIdToken();
+      const res = await fetch("/api/notifications/reminder", { headers: { Authorization: `Bearer ${token || ""}` }, signal: AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error("Could not load reminder");
+      const { schedule } = await res.json();
+      if (active && schedule) { setTime(schedule.time); setEnabled(schedule.enabled); setTimezone(schedule.timezone); }
+    })().catch(() => { if (active) toast.error("Could not load reminder settings."); });
+    return () => { active = false; };
+  }, []);
+  const save = async () => {
+    setBusy(true);
+    try {
+      const token = await getCurrentUserIdToken();
+      const res = await fetch("/api/notifications/reminder", {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token || ""}` },
+        signal: AbortSignal.timeout(10000), body: JSON.stringify({ time, timezone, enabled }),
+      });
+      if (!res.ok) throw new Error("Could not save reminder");
+      toast.success("Reminder settings saved.");
+    } catch { toast.error("Could not save reminder settings."); }
+    finally { setBusy(false); }
+  };
+  return <section className="rounded-xl border p-4 space-y-3">
+    <p className="font-semibold">Daily check-in reminder</p>
+    <p className="text-xs text-muted-foreground">Push alerts go to your most recently registered browser. Enable alerts here to use this device.</p>
+    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />Daily reminder enabled</label>
+    <label className="flex flex-wrap items-center gap-2 text-sm">Reminder time<input className="rounded border bg-background p-2" type="time" value={time} onChange={e => setTime(e.target.value)} />{timezone}</label>
+    <Button disabled={busy || !time} onClick={() => void save()}>Save reminder</Button>
+  </section>;
 }

@@ -59,7 +59,12 @@ export async function sendUserPush(uid, title, body, data = {}) {
     .doc(uid)
     .collection("deviceTokens")
     .get();
-  const tokens = snapshot.docs.map((entry) => entry.data().token).filter(Boolean);
+  const preference = await getFirestore(app).collection("notificationControls").doc(uid).get();
+  const preferred = preference.data()?.preferredToken;
+  const origin = process.env.APP_URL;
+  const tokens = snapshot.docs.map((entry) => entry.data())
+    .filter((entry) => entry.token === preferred && (!origin || entry.origin === origin.replace(/\/$/, "")))
+    .map((entry) => entry.token);
   if (!tokens.length) return { delivered: false, reason: "no_registered_devices" };
 
   const appOrigin = process.env.APP_URL || "https://healthguardian-ai-1.onrender.com";
@@ -79,14 +84,14 @@ export async function sendUserPush(uid, title, body, data = {}) {
     webpush: {
       headers: {
         Urgency: "high",
-        TTL: "86400",
+        TTL: "3600",
       },
       notification: {
         title,
         body,
         icon: iconUrl,
         badge: iconUrl,
-        requireInteraction: true,
+        tag: String(data.eventId || "healthguardian-update"),
         vibrate: [200, 100, 200],
       },
       fcmOptions: { link: `${appOrigin}${data.url || "/app/notifications"}` },
@@ -100,7 +105,7 @@ export async function sendUserPush(uid, title, body, data = {}) {
     .map((response, index) => ({ response, token: tokens[index] }))
     .filter(({ response }) => response.error?.code === "messaging/registration-token-not-registered")
     .map(({ token }) => token);
-  await Promise.all(staleTokens.map((token) => snapshot.docs.find((entry) => entry.data().token === token)?.ref.delete()));
+  await Promise.allSettled(staleTokens.map((token) => snapshot.docs.find((entry) => entry.data().token === token)?.ref.delete()));
 
   return {
     delivered: result.successCount > 0,

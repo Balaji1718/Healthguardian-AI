@@ -184,7 +184,7 @@ export async function saveCheckin(uid: string, date: Date, data: Partial<DailyCh
   // Proactive evaluation of adaptive notifications upon saving check-in
   try {
     const recentCheckins = await listCheckins(uid, 30);
-    void syncAdaptiveNotifications(uid, recentCheckins);
+    void syncAdaptiveNotifications(uid, recentCheckins).catch(console.warn);
   } catch (err) {
     console.warn("Adaptive notifications sync error:", err);
   }
@@ -644,6 +644,13 @@ const SUBCOLLECTIONS = [
 
 /** Deletes health data owned by the signed-in user only. */
 export async function deleteAllHealthData(uid: string) {
+  const { getCurrentUserIdToken } = await import("./auth");
+  const token = await getCurrentUserIdToken();
+  const response = await fetch("/api/notifications/clear-schedules", {
+    method: "POST", signal: AbortSignal.timeout(15000),
+    headers: { Authorization: `Bearer ${token || ""}` },
+  });
+  if (!response.ok) throw new Error("Could not cancel scheduled notifications");
   for (const name of SUBCOLLECTIONS) {
     const snap = await getDocs(collectionRef(uid, name));
     await Promise.all(snap.docs.map((d) => deleteDoc(d.ref)));

@@ -1,5 +1,5 @@
 import { pushNotification } from "./notifications";
-import { checkinIdForDate } from "@/services/firebase/repositories";
+import { toDate, checkinIdForDate } from "@/services/firebase/repositories";
 import { calculateAdaptiveEvidence } from "@/features/healthRisk/engine";
 import { buildHealthContext } from "@/core/adaptive/context";
 import type { DailyCheckin } from "@/models";
@@ -16,6 +16,9 @@ interface AdaptiveDedupeState {
 export async function syncAdaptiveNotifications(uid: string, checkins: DailyCheckin[]) {
   if (!ENABLE_ADAPTIVE_V2 || typeof window === "undefined" || checkins.length === 0) return;
 
+  const newest = Math.max(...checkins.map((c) => toDate(c.date)?.getTime() || 0));
+  if (Date.now() - newest > 7 * 86400000) return;
+  const dedupeKey = `${DEDUPE_KEY}:${uid}`;
   const evidences = calculateAdaptiveEvidence(checkins);
   const context = buildHealthContext(evidences);
 
@@ -34,7 +37,7 @@ export async function syncAdaptiveNotifications(uid: string, checkins: DailyChec
   // Load state from localStorage
   let state: AdaptiveDedupeState = { lastSent: {}, dailyCounts: {} };
   try {
-    const raw = window.localStorage.getItem(DEDUPE_KEY);
+    const raw = window.localStorage.getItem(dedupeKey);
     if (raw) state = JSON.parse(raw);
   } catch {
     // default state
@@ -49,7 +52,7 @@ export async function syncAdaptiveNotifications(uid: string, checkins: DailyChec
   }
 
   // Find the most significant deviation to notify
-  const toNotify = deviations.sort(
+  const toNotify = deviations.filter((e) => Date.now() - (state.lastSent[e.metric] || 0) >= 86400000).sort(
     (a, b) => b.confidence * Math.abs(b.deviation ?? 0) - a.confidence * Math.abs(a.deviation ?? 0),
   )[0];
   if (!toNotify || toNotify.deviation == null) return;
@@ -91,5 +94,5 @@ export async function syncAdaptiveNotifications(uid: string, checkins: DailyChec
   // Update localStorage state
   state.lastSent[metric] = now;
   state.dailyCounts[todayStr] = dailyCount + 1;
-  window.localStorage.setItem(DEDUPE_KEY, JSON.stringify(state));
+  window.localStorage.setItem(dedupeKey, JSON.stringify(state));
 }

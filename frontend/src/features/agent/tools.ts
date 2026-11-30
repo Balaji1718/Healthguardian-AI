@@ -1,3 +1,4 @@
+import { pushNotification } from "@/services/notifications/notifications";
 import { ALGORITHM_VERSION } from "@/core/constants/health";
 import {
   buildAssessments,
@@ -424,7 +425,7 @@ export const TOOLS: ToolDefinition[] = [
   {
     name: "createNotification",
     description:
-      "Creates an in-app reminder. Requires user confirmation. Args: { title, message, type, category, priority }",
+      "Creates an in-app reminder. Requires user confirmation. Args: { title, message, type, category, priority, scheduledAt? (ISO date with timezone) }",
     args: '{ "title": "Evening walk", "message": "Time for your walk", "type": "goal_reminder", "category": "exercise", "priority": "low" }',
     readOrWrite: "write",
     requiresConfirmation: true,
@@ -433,7 +434,8 @@ export const TOOLS: ToolDefinition[] = [
       const title = str(args["title"]);
       if (!title)
         return { ok: false, data: null, summary: "A title is required.", error: "bad_args" };
-      const id = await createNotification(uid, {
+      const id = await pushNotification(uid, {
+        id: operationId,
         type: str(args["type"]) || "general_reminder",
         category: str(args["category"]) || "general",
         title,
@@ -444,7 +446,8 @@ export const TOOLS: ToolDefinition[] = [
           ? str(args["priority"])
           : "low") as "low" | "medium" | "high",
         status: "pending",
-      }, operationId);
+        ...(str(args["scheduledAt"]) ? { scheduledAt: new Date(str(args["scheduledAt"])) } : {}),
+      });
       return { ok: true, data: { id }, summary: `Reminder "${title}" created.` };
     },
   },
