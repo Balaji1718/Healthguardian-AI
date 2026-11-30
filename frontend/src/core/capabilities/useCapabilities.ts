@@ -25,6 +25,9 @@ export function useCapabilities(hasFcmToken = false): AppCapabilities {
       setCapabilities(probeCapabilities(hasFcmToken));
     };
 
+    window.addEventListener("focus", handleMediaChange);
+    window.addEventListener("healthguardian:notification-permission", handleMediaChange);
+    document.addEventListener("visibilitychange", handleMediaChange);
     try {
       coarseQuery?.addEventListener("change", handleMediaChange);
       fineQuery?.addEventListener("change", handleMediaChange);
@@ -37,6 +40,9 @@ export function useCapabilities(hasFcmToken = false): AppCapabilities {
     }
 
     return () => {
+      window.removeEventListener("focus", handleMediaChange);
+      window.removeEventListener("healthguardian:notification-permission", handleMediaChange);
+      document.removeEventListener("visibilitychange", handleMediaChange);
       try {
         coarseQuery?.removeEventListener("change", handleMediaChange);
         fineQuery?.removeEventListener("change", handleMediaChange);

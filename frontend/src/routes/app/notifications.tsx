@@ -28,6 +28,7 @@ import {
   markRead,
   notificationPermission,
   requestNotificationPermission,
+  scheduleServerTestPush,
 } from "@/services/notifications/notifications";
 import { toDate } from "@/services/firebase/repositories";
 import { ContextualHelp } from "@/features/guide/ContextualHelp";
@@ -150,14 +151,14 @@ function NotificationsPage() {
   return (
     <div className="space-y-4 max-w-2xl mx-auto pb-12">
       {/* Mobile-First Header */}
-      <div className="flex items-center justify-between gap-2 border-b pb-3">
+      <div className="flex flex-col items-start gap-3 border-b pb-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
               {t("notifications.title")}
             </h1>
             {unreadCount > 0 && (
-              <Badge className="h-5 px-1.5 text-[11px] font-semibold bg-primary text-primary-foreground">
+              <Badge className="h-5 shrink-0 whitespace-nowrap px-1.5 text-[11px] font-semibold bg-primary text-primary-foreground">
                 {unreadCount} new
               </Badge>
             )}
@@ -425,6 +426,7 @@ function NotificationsPage() {
 }
 
 function DailyReminderSettings() {
+  const uid = useUid();
   const [time, setTime] = useState("20:00");
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -458,6 +460,18 @@ function DailyReminderSettings() {
     <p className="text-xs text-muted-foreground">Push alerts go to your most recently registered browser. Enable alerts here to use this device.</p>
     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />Daily reminder enabled</label>
     <label className="flex flex-wrap items-center gap-2 text-sm">Reminder time<input className="rounded border bg-background p-2" type="time" value={time} onChange={e => setTime(e.target.value)} />{timezone}</label>
-    <Button disabled={busy || !time} onClick={() => void save()}>Save reminder</Button>
+    <div className="flex flex-wrap gap-2">
+      <Button disabled={busy || !time} onClick={() => void save()}>Save reminder</Button>
+      <Button variant="outline" disabled={busy || !uid} onClick={() => {
+        if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+          toast.error("Enable browser alerts before testing."); return;
+        }
+        setBusy(true);
+        void scheduleServerTestPush(uid!, 30).then(result => {
+          if (result.ok) toast.success("Test queued. Put the app in the background; allow up to a minute for delivery.");
+          else toast.error(result.message || "Could not queue test.");
+        }).finally(() => setBusy(false));
+      }}>Test background notification</Button>
+    </div>
   </section>;
 }

@@ -22,7 +22,9 @@ export async function requestNotificationPermission(): Promise<
 > {
   if (typeof Notification === "undefined") return "unsupported";
   try {
-    return await Notification.requestPermission();
+    const result = await Notification.requestPermission();
+    window.dispatchEvent(new Event("healthguardian:notification-permission"));
+    return result;
   } catch {
     return "unsupported";
   }
