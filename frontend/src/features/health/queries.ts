@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   listCheckins,
@@ -134,8 +135,8 @@ export function useAnalysis(uid: string | null) {
   const qLabs = useAllVerifiedResults(uid);
   const checkins = q.data ?? [];
   const verifiedResults = qLabs.data ?? [];
-  const patterns = detectPatterns(checkins, verifiedResults);
-  const score = calculateHealthScore(checkins, patterns);
+  const patterns = useMemo(() => detectPatterns(q.data ?? [], qLabs.data ?? []), [q.data, qLabs.data]);
+  const score = useMemo(() => calculateHealthScore(q.data ?? [], patterns), [q.data, patterns]);
   return {
     ...q,
     isLoading: q.isLoading || qLabs.isLoading,

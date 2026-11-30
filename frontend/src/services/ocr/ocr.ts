@@ -29,8 +29,10 @@ async function pdfToText(blob: Blob): Promise<OcrPageText[]> {
   const workerUrl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
   const data = new Uint8Array(await blob.arrayBuffer());
-  const pdf = await pdfjs.getDocument({ data }).promise;
+  const loadingTask = pdfjs.getDocument({ data });
+  const pdf = await loadingTask.promise;
   const pages: OcrPageText[] = [];
+  try {
   for (let i = 1; i <= pdf.numPages; i++) {
     const page = await pdf.getPage(i);
     const content = await page.getTextContent();
@@ -39,8 +41,10 @@ async function pdfToText(blob: Blob): Promise<OcrPageText[]> {
       .join(" ")
       .replace(/\s{2,}/g, " ");
     pages.push({ page: i, text, confidence: text.trim().length > 40 ? 0.99 : 0.3 });
+    page.cleanup();
   }
   return pages;
+  } finally { await loadingTask.destroy(); }
 }
 
 async function imageToText(blob: Blob, onProgress?: (p: number) => void): Promise<OcrPageText[]> {

@@ -386,7 +386,7 @@ export async function callProvider(provider, request) {
           };
         }
 
-        if (response.status === 401 || response.status === 403) state.cooldownUntil = Date.now() + 15 * 60_000;
+        if ([401, 403, 404, 410].includes(response.status)) state.cooldownUntil = Date.now() + 15 * 60_000;
         if (retryable && attempt + 1 < maxAttempts) {
           continue; // Execute 1 single retry
         }

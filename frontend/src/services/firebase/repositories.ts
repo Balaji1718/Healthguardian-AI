@@ -450,6 +450,9 @@ export async function syncCheckinToGoals(uid: string, _date: Date, data: Partial
     const activeGoals = goals.filter((g) => g.status === "active");
     if (activeGoals.length === 0) return;
 
+    let recentCheckins: Promise<DailyCheckin[]> | undefined;
+    const recentForGoals = () => recentCheckins ??= listCheckins(uid, 7);
+
     for (const goal of activeGoals) {
       let updatedProgress: number | null = null;
 
@@ -459,7 +462,7 @@ export async function syncCheckinToGoals(uid: string, _date: Date, data: Partial
             if (goal.frequency === "daily") {
               updatedProgress = data.exerciseMinutes;
             } else if (goal.frequency === "weekly") {
-              const recent = await listCheckins(uid, 7);
+              const recent = await recentForGoals();
               const total = recent.reduce((sum, c) => sum + (c.exerciseMinutes || 0), 0);
               updatedProgress = total;
             } else {
@@ -473,7 +476,7 @@ export async function syncCheckinToGoals(uid: string, _date: Date, data: Partial
             if (goal.frequency === "daily") {
               updatedProgress = data.waterGlasses;
             } else if (goal.frequency === "weekly") {
-              const recent = await listCheckins(uid, 7);
+              const recent = await recentForGoals();
               const total = recent.reduce((sum, c) => sum + (c.waterGlasses || 0), 0);
               updatedProgress = total;
             } else {
@@ -487,7 +490,7 @@ export async function syncCheckinToGoals(uid: string, _date: Date, data: Partial
             if (goal.frequency === "daily") {
               updatedProgress = data.sleepHours;
             } else if (goal.frequency === "weekly") {
-              const recent = await listCheckins(uid, 7);
+              const recent = await recentForGoals();
               const avg = recent.length
                 ? recent.reduce((sum, c) => sum + (c.sleepHours || 0), 0) / recent.length
                 : data.sleepHours;
@@ -505,7 +508,7 @@ export async function syncCheckinToGoals(uid: string, _date: Date, data: Partial
           break;
 
         case "checkin_consistency": {
-          const recent = await listCheckins(uid, 7);
+          const recent = await recentForGoals();
           updatedProgress = recent.length;
           break;
         }

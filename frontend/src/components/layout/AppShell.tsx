@@ -97,12 +97,13 @@ export function AppShell({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!user?.uid) return;
     let unsubscribe: (() => void) | null = null;
+    let disposed = false;
     void (async () => {
       // 1. Auto-subscribe device token to FCM
-      await ensureWebPushSubscribed(user.uid);
+      void ensureWebPushSubscribed(user.uid);
 
-      // 2. Listen for real-time foreground pushes while user is in the app
-      unsubscribe = await listenForForegroundPush((payload) => {
+      // Foreground messages can subscribe while token registration completes.
+      const stopListening = await listenForForegroundPush((payload) => {
         const title = payload.notification?.title || payload.data?.["title"] || "HealthGuardian AI";
         const body =
           payload.notification?.body || payload.data?.["body"] || "You have a new health alert.";
@@ -122,9 +123,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         // Invalidate notifications query to update unread badge and notification center
         void qc.invalidateQueries({ queryKey: ["notifications"] });
       });
+      if (disposed) stopListening?.();
+      else unsubscribe = stopListening;
     })();
 
     return () => {
+      disposed = true;
       if (unsubscribe) unsubscribe();
     };
   }, [user?.uid, qc, navigate]);
