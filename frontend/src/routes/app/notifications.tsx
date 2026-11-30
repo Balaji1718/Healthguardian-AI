@@ -57,7 +57,7 @@ export const Route = createFileRoute("/app/notifications")({
   }),
 });
 
-export function NotificationsPage() {
+function NotificationsPage() {
   const uid = useUid();
   const qc = useQueryClient();
   const { t, language } = useTranslation();

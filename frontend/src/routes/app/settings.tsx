@@ -45,7 +45,7 @@ export const Route = createFileRoute("/app/settings")({
   }),
 });
 
-export function SettingsPage() {
+function SettingsPage() {
   const uid = useUid();
   const qc = useQueryClient();
   const navigate = useNavigate();

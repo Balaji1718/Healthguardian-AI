@@ -54,7 +54,7 @@ const LEVEL_STYLES: Record<string, string> = {
   low: "bg-success/15 text-success",
 };
 
-export function RiskPage() {
+function RiskPage() {
   const uid = useUid();
   const qc = useQueryClient();
   const { t } = useTranslation();

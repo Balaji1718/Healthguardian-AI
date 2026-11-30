@@ -77,7 +77,7 @@ const REPORT_TYPES = [
   "other",
 ];
 
-export function ReportsPage() {
+function ReportsPage() {
   const uid = useUid();
   const qc = useQueryClient();
   const { t } = useTranslation();

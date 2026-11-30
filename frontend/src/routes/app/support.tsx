@@ -40,7 +40,7 @@ export const Route = createFileRoute("/app/support")({
   }),
 });
 
-export function SupportPage() {
+function SupportPage() {
   const uid = useUid();
   const qc = useQueryClient();
   const { t } = useTranslation();

@@ -37,7 +37,7 @@ export const Route = createFileRoute("/app/goals")({
   }),
 });
 
-export function GoalsPage() {
+function GoalsPage() {
   const uid = useUid();
   const qc = useQueryClient();
   const { t } = useTranslation();

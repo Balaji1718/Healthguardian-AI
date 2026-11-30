@@ -39,7 +39,7 @@ export const Route = createFileRoute("/app/history")({
   }),
 });
 
-export function History() {
+function History() {
   const uid = useUid();
   const { t } = useTranslation();
   const { data, isLoading, isError, refetch } = useCheckins(uid, 120);

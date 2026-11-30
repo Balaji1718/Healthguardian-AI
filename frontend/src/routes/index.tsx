@@ -48,7 +48,7 @@ export const Route = createFileRoute("/")({
   }),
 });
 
-export function Landing() {
+function Landing() {
   const { t } = useTranslation();
   const { user, loading } = useAuthListener();
   const navigate = useNavigate();

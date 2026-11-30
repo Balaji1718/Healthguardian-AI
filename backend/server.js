@@ -484,7 +484,17 @@ if (!isProduction) {
   });
 } else {
   const distPath = path.join(frontendRoot, 'dist');
-  app.use(express.static(distPath));
+  app.use(express.static(distPath, {
+    setHeaders(res, filePath) {
+      if (filePath.includes(path.sep + 'assets' + path.sep)) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (filePath.endsWith('.html') || filePath.endsWith('sw.js')) {
+        res.setHeader('Cache-Control', 'no-cache');
+      } else if (/\.(glb|wasm)$/.test(filePath)) {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+      }
+    },
+  }));
 
   app.get(/^(?!\/api).*/, async (req, res, next) => {
     if (req.path === '/health' || req.path.startsWith('/api')) {
