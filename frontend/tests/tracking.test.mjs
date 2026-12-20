@@ -104,3 +104,124 @@ test("partial review preserves earlier readings, context and symptoms", () => {
   assert.deepEqual({ ...saved, ...patch }, { ...saved, waterGlasses: 0 });
   assert.deepEqual(reviewPatch({}, {}), {});
 });
+
+function offlineDay() {
+  const writes = [];
+  let listener,
+    fail,
+    stopped = false;
+  const store = {
+    Timestamp: { fromDate: (date) => date },
+    doc: (col, id = "new-token") => ({ col, id }),
+    serverTimestamp: () => 123,
+    writeBatch: () => ({
+      set: (ref, data, options) => writes.push({ ref, data, options }),
+      commit: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    }),
+    onSnapshot: (_, options, next, error) => {
+      listener = { next, error, options };
+      return () => {
+        stopped = true;
+      };
+    },
+  };
+  const repo = load("services/firebase/repositories.ts", {
+    "firebase/firestore": store,
+    "./config": { getDb: () => ({}) },
+    "./paths": { checkinsCol: () => "days", recordsCol: () => "records" },
+  });
+  return {
+    repo,
+    writes,
+    emit(token, hasPendingWrites, fromCache) {
+      listener.next({
+        get: () => token,
+        metadata: { hasPendingWrites, fromCache },
+        data: () => ({ waterGlasses: 0 }),
+      });
+    },
+    fail: () => fail(new Error("denied")),
+    stopped: () => stopped,
+  };
+}
+
+test("local acceptance requires this edit, preserves zero and merges without changing creation time", async () => {
+  const f = offlineDay();
+  let receipt;
+  const result = f.repo.submitCheckin("u", day(), { waterGlasses: 0 }, (...args) => {
+    receipt = args;
+  });
+  const id = f.repo.checkinIdForDate(day());
+  assert.equal(f.writes.length, 2);
+  assert.equal(f.writes[0].ref.id, id);
+  assert.deepEqual(f.writes[0].options, { merge: true });
+  assert.equal("createdAt" in f.writes[0].data, false);
+  assert.equal(f.writes[1].ref.id, id + "_water");
+  assert.equal(f.writes[1].data.numericValue, 0);
+  f.emit("old-token", true, true);
+  f.emit("new-token", false, true);
+  await new Promise(setImmediate);
+  assert.equal(receipt, undefined);
+  f.emit(f.writes[0].data.clientWriteId, true, true);
+  await result;
+  assert.deepEqual(receipt, [id, "new-token"]);
+  assert.ok(f.stopped());
+});
+
+test("failed submission before local acceptance keeps the review open", async () => {
+  const f = offlineDay();
+  const result = f.repo.submitCheckin("u", day(), {}, assert.fail);
+  f.fail();
+  await assert.rejects(result, /denied/);
+  assert.ok(f.stopped());
+});
+
+test("recovery waits for server data and detects rolled back or superseded edits", () => {
+  for (const token of ["new-token", "other", undefined]) {
+    const f = offlineDay();
+    const events = [];
+    const stop = f.repo.observeCheckin("u", "2026-12-20", "new-token", (data) => events.push(data));
+    f.emit("new-token", false, true);
+    f.emit("new-token", true, false);
+    assert.deepEqual(events, []);
+    f.emit(token, false, false);
+    assert.deepEqual(events, [token === "new-token" ? { waterGlasses: 0 } : null]);
+    stop();
+    assert.ok(f.stopped());
+  }
+});
+
+test("tab reload retains only the latest receipt per account and day, without readings", async () => {
+  const zustand = await import("zustand");
+  const original = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const storage = new Map();
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      getItem: (key) => storage.get(key),
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
+    },
+  });
+  try {
+    const reload = () => load("features/checkin/pending.ts", { zustand });
+    const { trackCheckin } = reload();
+    const date = "2026-12-20";
+    trackCheckin("a", date, "a".repeat(20));
+    trackCheckin("b", date, "b".repeat(20));
+    trackCheckin("a", date, "c".repeat(20));
+    const restored = reload();
+    assert.deepEqual(restored.usePending.getState().rows, [
+      { uid: "b", day: date, token: "b".repeat(20) },
+      { uid: "a", day: date, token: "c".repeat(20) },
+    ]);
+    restored.update([]);
+    assert.equal(storage.size, 0);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "sessionStorage", original);
+    else delete globalThis.sessionStorage;
+  }
+});

@@ -4,6 +4,8 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromCache,
+  onSnapshot,
   limit as fbLimit,
   orderBy,
   query,
@@ -166,19 +168,88 @@ export async function getCheckin(uid: string, id: string): Promise<DailyCheckin 
 export async function saveCheckin(uid: string, date: Date, data: Partial<DailyCheckin>) {
   const id = checkinIdForDate(date);
   const existing = await getCheckin(uid, id).catch(() => null);
+  await commitDay(uid, date, data, { createdAt: existing?.createdAt ?? serverTimestamp() });
+  await refreshCheckin(uid, date, data);
+  return id;
+}
+
+function commitDay(uid: string, date: Date, data: Partial<DailyCheckin>, metadata: DocumentData) {
+  const id = checkinIdForDate(date);
   const batch = writeBatch(getDb());
   batch.set(
     doc(checkinsCol(uid), id),
     clean({
       ...data,
       date: Timestamp.fromDate(date),
-      createdAt: existing?.createdAt ?? serverTimestamp(),
+      ...metadata,
       updatedAt: serverTimestamp(),
     }),
     { merge: true },
   );
   syncCheckinToHealthRecords(batch, uid, id, date, data);
-  await batch.commit();
+  return batch.commit();
+}
+
+// A local snapshot must belong to this edit, even when another edit is pending for the same day.
+export async function submitCheckin(
+  uid: string,
+  date: Date,
+  data: Partial<DailyCheckin>,
+  queued: (id: string, token: string) => void,
+) {
+  const id = checkinIdForDate(date);
+  const ref = doc(checkinsCol(uid), id);
+  const token = doc(checkinsCol(uid)).id;
+  let stop: () => void = () => {};
+  const local = new Promise<void>((resolve) => {
+    stop = onSnapshot(
+      ref,
+      { source: "cache", includeMetadataChanges: true },
+      (snap) => {
+        if (snap.metadata.hasPendingWrites && snap.get("clientWriteId") === token) resolve();
+      },
+      () => {
+        /* The commit can still succeed without a cache listener. */
+      },
+    );
+  });
+  try {
+    const committed = commitDay(uid, date, data, { clientWriteId: token });
+    // After local acceptance the shell tracks the authoritative snapshot across navigation.
+    await Promise.race([local, committed]);
+    queued(id, token);
+  } finally {
+    stop();
+  }
+}
+
+export function observeCheckin(
+  uid: string,
+  id: string,
+  token: string,
+  done: (data: DailyCheckin | null) => void,
+) {
+  const ref = doc(checkinsCol(uid), id);
+  return onSnapshot(
+    ref,
+    { includeMetadataChanges: true },
+    (snap) => {
+      if (snap.metadata.hasPendingWrites || snap.metadata.fromCache) return;
+      done(snap.get("clientWriteId") === token ? (snap.data() as DailyCheckin) : null);
+    },
+    () => done(null),
+  );
+}
+
+export async function refreshCheckin(uid: string, date: Date, data: Partial<DailyCheckin>) {
+  // A blind merge must never replace an earlier creation timestamp on a cache miss.
+  if (!data.createdAt && data.updatedAt) {
+    const ref = doc(checkinsCol(uid), checkinIdForDate(date));
+    void runTransaction(getDb(), async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists() && !snap.get("createdAt")) tx.update(ref, { createdAt: data.updatedAt });
+    }).catch(() => console.warn("Check-in creation time unavailable"));
+  }
   await syncCheckinToGoals(uid, date, data);
 
   // Proactive evaluation of adaptive notifications upon saving check-in
@@ -188,13 +259,11 @@ export async function saveCheckin(uid: string, date: Date, data: Partial<DailyCh
   } catch (err) {
     console.warn("Adaptive notifications sync error:", err);
   }
-
-  return id;
 }
 
 export async function listCheckins(uid: string, max = 60): Promise<DailyCheckin[]> {
   const q = query(checkinsCol(uid), orderBy("date", "desc"), fbLimit(max));
-  const snap = await getDocs(q);
+  const snap = await (globalThis.navigator?.onLine === false ? getDocsFromCache(q) : getDocs(q));
   return snap.docs.map((d) => map<DailyCheckin>(d));
 }
 
@@ -252,7 +321,9 @@ export async function listHealthRecords(
         fbLimit(max),
       )
     : query(recordsCol(uid), orderBy("recordedAt", "desc"), fbLimit(max));
-  const snap = await getDocs(base);
+  const snap = await (globalThis.navigator?.onLine === false
+    ? getDocsFromCache(base)
+    : getDocs(base));
   return snap.docs.map((d) => map<HealthRecord>(d));
 }
 

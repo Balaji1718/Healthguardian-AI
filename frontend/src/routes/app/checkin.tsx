@@ -1,3 +1,4 @@
+import { trackCheckin, refreshReadings } from "@/features/checkin/pending";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -7,7 +8,7 @@ import { PageHeader } from "@/components/layout/AppShell";
 import { Disclaimer, OfflineNotice } from "@/components/common/States";
 import { Button } from "@/components/ui/button";
 import { checkinSchema } from "@/core/validation/schemas";
-import { checkinIdForDate, getCheckin, saveCheckin } from "@/services/firebase/repositories";
+import { checkinIdForDate, getCheckin, submitCheckin } from "@/services/firebase/repositories";
 import { useUid } from "@/features/auth/useAuth";
 import { useAppStore } from "@/store/app";
 import { CaptureReview } from "@/features/checkin/CaptureReview";
@@ -352,39 +353,28 @@ function Checkin() {
         toast.error(issue ? issue.path.join(".") + " — " + issue.message : t("common.error"));
         return;
       }
-      await saveCheckin(uid, new Date(`${date}T00:00:00`), {
-        ...dataToSave,
-        interpretationSource: interpretationSource ?? null,
-        observations: dataToSave.observations?.map((o) => ({
-          ...Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)),
-          category: o.category,
-          label: o.label,
-          confidence: o.confidence,
-          sourceText: o.sourceText,
-          userConfirmed: true,
-        })),
-        ...(dataToSave.bloodGlucose != null ? { glucoseContext } : {}),
-        source: activeSource,
-        verificationStatus: "user_verified",
-      });
-
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ["checkins"] }),
-        qc.invalidateQueries({ queryKey: ["healthRecords"] }),
-        qc.invalidateQueries({ queryKey: ["verifiedMedicalResults"] }),
-        qc.invalidateQueries({ queryKey: ["dashboard"] }),
-        qc.invalidateQueries({ queryKey: ["risk"] }),
-        qc.invalidateQueries({ queryKey: ["baselines"] }),
-        qc.invalidateQueries({ queryKey: ["goals"] }),
-        qc.invalidateQueries({ queryKey: ["notifications"] }),
-        qc.invalidateQueries({ queryKey: ["guidance"] }),
-      ]);
-
-      toast.success(
-        online
-          ? "Today's check-in was saved."
-          : "Saved locally — it will sync when you are back online.",
+      await submitCheckin(
+        uid,
+        new Date(`${date}T00:00:00`),
+        {
+          ...dataToSave,
+          interpretationSource: interpretationSource ?? null,
+          observations: dataToSave.observations?.map((o) => ({
+            ...Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)),
+            category: o.category,
+            label: o.label,
+            confidence: o.confidence,
+            sourceText: o.sourceText,
+            userConfirmed: true,
+          })),
+          ...(dataToSave.bloodGlucose != null ? { glucoseContext } : {}),
+          source: activeSource,
+          verificationStatus: "user_verified",
+        },
+        (day, token) => trackCheckin(uid, day, token),
       );
+      if (useAppStore.getState().user?.uid !== uid) return;
+      refreshReadings(qc, uid);
       await navigate({ to: "/app/dashboard" });
     } catch (err) {
       console.error("Failed to save check-in:", err);

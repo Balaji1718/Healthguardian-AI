@@ -22,6 +22,7 @@ const opts = { staleTime: 30_000, retry: 1 } as const;
 
 export const useCheckins = (uid: string | null, max = 60) =>
   useQuery({
+    networkMode: "always",
     queryKey: ["checkins", uid, max],
     queryFn: () => listCheckins(uid!, max),
     enabled: !!uid,
@@ -46,6 +47,7 @@ export const useResults = (uid: string | null, reportId: string | null) =>
 
 export const useHealthRecords = (uid: string | null, metric?: string, limit = 100) =>
   useQuery({
+    networkMode: "always",
     queryKey: ["healthRecords", uid, metric, limit],
     queryFn: () => listHealthRecords(uid!, metric, limit),
     enabled: !!uid,
@@ -135,7 +137,10 @@ export function useAnalysis(uid: string | null) {
   const qLabs = useAllVerifiedResults(uid);
   const checkins = q.data ?? [];
   const verifiedResults = qLabs.data ?? [];
-  const patterns = useMemo(() => detectPatterns(q.data ?? [], qLabs.data ?? []), [q.data, qLabs.data]);
+  const patterns = useMemo(
+    () => detectPatterns(q.data ?? [], qLabs.data ?? []),
+    [q.data, qLabs.data],
+  );
   const score = useMemo(() => calculateHealthScore(q.data ?? [], patterns), [q.data, patterns]);
   return {
     ...q,

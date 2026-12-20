@@ -24,11 +24,24 @@ Baseline commit ca24e81 on main. This first review covers check-in capture, dail
 5. Open History with 91 entries. Check 30, 30, 30 and 1 rows in turn, then return to the preceding page. Confirm a midnight check-in has the same local date in assistant data.
 6. Run TZ=Asia/Kolkata node --test frontend/tests/tracking.test.mjs from the root after installing frontend dependencies. This runs actual TypeScript logic with synthetic storage adapters.
 
+## Stage 2 — offline check-in and confirmation
+
+The review screen submits one Firestore batch for the day and its metrics without a preliminary server read. A generated clientWriteId distinguishes edits to the same day. Pending means the local Firestore snapshot includes this edit or the commit has already resolved and the server read is still in progress. Confirmation requires a matching server snapshot with no pending writes. A mismatch or read denial prompts a History check. Goal refresh and adaptive notification work follow confirmation. Missing creation times are filled from the confirmed update time in a separate best-effort transaction that preserves existing timestamps.
+
+The app keeps the latest pending receipt per user and day in session storage. It contains the account ID, date and random write ID. Firestore owns the readings and retries. Keep the tab open until confirmation. Same-tab reload recovery requires working session storage, persistent Firestore storage and an available app shell. Closing the tab can lose the confirmation indicator and follow-up work. Cached History may be incomplete. Concurrent partial edits still need a field-by-field conflict review.
+
+### Reproduction with synthetic data
+
+1. Use an isolated Firestore emulator, a signed-in test account and a clean day. Disable Firestore networking before submitting 4 glasses of water, then change it to 7. The form should release and show a pending message.
+2. Reload the same tab while networking is disabled. Confirm the pending message returns. Enable networking and wait for server confirmation. Verify one dailyCheckins document and one healthRecords document ending in _water, both with 7.
+3. In emulator rules only, deny writes to dailyCheckins with waterGlasses equal to 99. Queue 99 using the repository directly while offline, then reconnect. Verify the warning and both previous values of 7 on the server.
+
+These checks passed in Chromium with the repository and sync component mounted in a test harness using Firebase mock authentication and stubbed adaptive notifications. This exercises IndexedDB persistence and the server rollback path. Full PWA startup, real authentication, deployment rules and physical phone behavior still need testing.
+
 ## Next review stages
 
 | Priority | Work | Acceptance check |
 | --- | --- | --- |
-| 1 | Save status and offline recovery | Disconnect during a save, reload and reconnect. Show queued and confirmed states accurately. Verify a single day and one copy of each metric. The current save awaits Firestore acknowledgement before its offline success message. |
 | 1 | Account isolation and privacy | Test logout and account switching with cached queries, Firestore persistence, local documents, push tokens and notifications. Use emulator accounts. Confirm optional private fields stay out of AI requests, notification previews and logs. |
 | 1 | Explicit edit and delete semantics | Add a separate removal action with confirmation. Check partial updates, multiple sources, concurrent tabs, stale fields, empty arrays and loss of connectivity. |
 | 2 | Goal semantics | Agree on monthly periods, goal start dates, per-period completion and reset rules. Current monthly logic is not a monthly aggregate. Test missing weeks, units and late corrections. |

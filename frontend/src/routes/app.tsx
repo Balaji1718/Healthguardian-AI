@@ -1,3 +1,4 @@
+import { CheckinSync } from "@/features/checkin/CheckinSync";
 import { createFileRoute, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { AppShell } from "@/components/layout/AppShell";
@@ -46,7 +47,8 @@ function AppLayout() {
     if (user?.uid) {
       void listCheckins(user.uid, 30)
         .then((checkins) => {
-          if (checkins.length) void syncAdaptiveNotifications(user.uid, checkins).catch(console.warn);
+          if (checkins.length)
+            void syncAdaptiveNotifications(user.uid, checkins).catch(console.warn);
         })
         .catch(() => {});
     }
@@ -57,6 +59,7 @@ function AppLayout() {
 
   return (
     <AppShell>
+      <CheckinSync uid={user.uid} />
       <Outlet />
     </AppShell>
   );
