@@ -444,16 +444,31 @@ export async function listGoals(uid: string, max = 50): Promise<Goal[]> {
 /**
  * Automatically updates active user goals based on logged check-in data.
  */
-export async function syncCheckinToGoals(uid: string, _date: Date, data: Partial<DailyCheckin>) {
+export async function syncCheckinToGoals(uid: string, date: Date, data: Partial<DailyCheckin>) {
   try {
     const goals = await listGoals(uid, 50);
     const activeGoals = goals.filter((g) => g.status === "active");
     if (activeGoals.length === 0) return;
 
     let recentCheckins: Promise<DailyCheckin[]> | undefined;
-    const recentForGoals = () => recentCheckins ??= listCheckins(uid, 7);
+    // Use local calendar days, not the last seven entries or a fixed number of hours.
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const start = new Date(today);
+    start.setDate(start.getDate() - 6);
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    if (date >= tomorrow) return;
+    const recentForGoals = () => recentCheckins ??= listCheckins(uid, 7).then(rows =>
+      rows.filter(row => {
+        const logged = toDate(row.date);
+        return logged && logged >= start && logged < tomorrow;
+      }),
+    );
 
     for (const goal of activeGoals) {
+      if (goal.frequency === "daily" && date < today) continue;
+      if (goal.frequency === "weekly" && date < start) continue;
       let updatedProgress: number | null = null;
 
       switch (goal.goalType) {
@@ -491,9 +506,11 @@ export async function syncCheckinToGoals(uid: string, _date: Date, data: Partial
               updatedProgress = data.sleepHours;
             } else if (goal.frequency === "weekly") {
               const recent = await recentForGoals();
-              const avg = recent.length
-                ? recent.reduce((sum, c) => sum + (c.sleepHours || 0), 0) / recent.length
-                : data.sleepHours;
+              const readings = recent
+                .map(c => c.sleepHours)
+                .filter((hours): hours is number => typeof hours === "number" && Number.isFinite(hours));
+              if (!readings.length) break;
+              const avg = readings.reduce((sum, hours) => sum + hours, 0) / readings.length;
               updatedProgress = Math.round(avg * 10) / 10;
             } else {
               updatedProgress = data.sleepHours;
@@ -509,7 +526,7 @@ export async function syncCheckinToGoals(uid: string, _date: Date, data: Partial
 
         case "checkin_consistency": {
           const recent = await recentForGoals();
-          updatedProgress = recent.length;
+          updatedProgress = goal.frequency === "daily" ? 1 : recent.length;
           break;
         }
 

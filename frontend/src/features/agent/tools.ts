@@ -11,6 +11,7 @@ import {
 import { buildHealthContext } from "@/core/adaptive/context";
 import type { DailyCheckin, Goal } from "@/models";
 import {
+  checkinIdForDate,
   createGoal,
   createNotification,
   createSupportRequest,
@@ -55,10 +56,15 @@ export interface ToolDefinition {
 const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) ? v : d);
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
+function localDateLabel(value: unknown) {
+  const date = toDate(value);
+  return date && Number.isFinite(date.getTime()) ? checkinIdForDate(date) : undefined;
+}
+
 /** Redacts identifying details before anything is summarised for an LLM. */
 function minimalCheckin(c: DailyCheckin) {
   return {
-    date: toDate(c.date)?.toISOString().slice(0, 10),
+    date: localDateLabel(c.date),
     sleepHours: c.sleepHours ?? null,
     waterGlasses: c.waterGlasses ?? null,
     exerciseMinutes: c.exerciseMinutes ?? null,
@@ -162,7 +168,7 @@ export const TOOLS: ToolDefinition[] = [
         metric: r.metric,
         value: r.numericValue ?? r.valueText ?? null,
         unit: r.unit ?? "",
-        at: toDate(r.recordedAt)?.toISOString().slice(0, 10),
+        at: localDateLabel(r.recordedAt),
         source: r.sourceType,
         sourceName: r.sourceName,
         reference:

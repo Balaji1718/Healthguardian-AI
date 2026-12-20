@@ -1,3 +1,4 @@
+import { reviewPatch } from "./reviewPatch";
 import { useState, useMemo, useEffect } from "react";
 import { Link } from "@tanstack/react-router";
 import {
@@ -77,7 +78,7 @@ export function CaptureReview({
   busy,
 }: CaptureReviewProps) {
   const { t } = useTranslation();
-  const [showAdditionalMetrics, setShowAdditionalMetrics] = useState(false);
+  const [showAdditionalMetrics, setShowAdditionalMetrics] = useState(source === "quick_checkin");
 
   // Local review state holding current confirmed/edited values
   const [editedValues, setEditedValues] = useState<Partial<DailyCheckin>>(() => ({ ...data }));
@@ -345,30 +346,7 @@ export function CaptureReview({
 
   // Compute final payload with only user-included fields
   const handleConfirmAction = async () => {
-    const finalPayload: Partial<DailyCheckin> = {
-      date: date ? new Date(date) : null,
-      wellbeing: includedFields["wellbeing"] ? editedValues.wellbeing || undefined : undefined,
-      sleepHours: includedFields["sleepHours"] ? (editedValues.sleepHours ?? null) : null,
-      waterGlasses: includedFields["waterGlasses"] ? (editedValues.waterGlasses ?? null) : null,
-      exerciseMinutes: includedFields["exerciseMinutes"]
-        ? (editedValues.exerciseMinutes ?? null)
-        : null,
-      exerciseType: includedFields["exerciseMinutes"]
-        ? editedValues.exerciseType || undefined
-        : undefined,
-      foodQuality: editedValues.foodQuality || undefined,
-      weightKg: includedFields["weightKg"] ? (editedValues.weightKg ?? null) : null,
-      systolicBP: includedFields["bloodPressure"] ? (editedValues.systolicBP ?? null) : null,
-      diastolicBP: includedFields["bloodPressure"] ? (editedValues.diastolicBP ?? null) : null,
-      bloodGlucose: includedFields["bloodGlucose"] ? (editedValues.bloodGlucose ?? null) : null,
-      bloodGlucoseUnit: editedValues.bloodGlucoseUnit || "",
-      glucoseContext: editedValues.glucoseContext ?? "unknown",
-      symptoms: includedFields["symptoms"] ? (editedValues.symptoms ?? []) : [],
-      tags: includedFields["tags"] ? (editedValues.tags ?? []) : [],
-      notes: includedFields["notes"] ? editedValues.notes || undefined : undefined,
-      observations: includedFields["observations"] ? (editedValues.observations ?? []) : [],
-    };
-
+    const finalPayload = reviewPatch(editedValues, includedFields);
     await onConfirm(finalPayload);
   };
 
@@ -1107,7 +1085,8 @@ export function CaptureReview({
           variant="ghost"
           size="sm"
           onClick={() => {
-            const target = loggedItems[0]?.id || "sleepHours";
+            const target = loggedItems.find(item => item.canExclude)?.id || "sleepHours";
+            setShowAdditionalMetrics(true);
             startEditField(target);
           }}
           disabled={busy}
@@ -1119,7 +1098,7 @@ export function CaptureReview({
         <Button
           type="button"
           onClick={() => void handleConfirmAction()}
-          disabled={busy}
+          disabled={busy || editingFieldId !== null || !Object.keys(reviewPatch(editedValues, includedFields)).length}
           className="touch-press text-sm min-h-[48px] sm:min-h-[40px] px-6 gap-2 font-semibold shadow-xs bg-primary text-primary-foreground w-full sm:w-auto"
         >
           {busy ? (

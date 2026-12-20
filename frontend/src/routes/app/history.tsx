@@ -39,7 +39,10 @@ export const Route = createFileRoute("/app/history")({
   }),
 });
 
+const PAGE_SIZE = 30;
+
 function History() {
+  const [page, setPage] = useState(0);
   const uid = useUid();
   const { t } = useTranslation();
   const { data, isLoading, isError, refetch } = useCheckins(uid, 120);
@@ -104,6 +107,9 @@ function History() {
   }
 
   const checkins = (data ?? []).filter((c) => Boolean(c && typeof c === "object"));
+  const pageCount = Math.ceil(checkins.length / PAGE_SIZE);
+  const currentPage = Math.max(0, Math.min(page, pageCount - 1));
+  const firstRow = currentPage * PAGE_SIZE;
   const points = [...checkins]
     .reverse()
     .map((c) => {
@@ -284,7 +290,7 @@ function History() {
                   </tr>
                 </thead>
                 <tbody>
-                  {checkins.slice(0, 30).map((c) => (
+                  {checkins.slice(firstRow, firstRow + PAGE_SIZE).map((c) => (
                     <tr key={c.id} className="border-b last:border-0">
                       <td className="px-4 py-2.5 font-medium">
                         {toDate(c.date)?.toLocaleDateString() ?? "—"}
@@ -312,6 +318,19 @@ function History() {
                   ))}
                 </tbody>
               </table>
+              {pageCount > 1 && (
+                <div className="sticky left-0 flex items-center justify-between gap-2 border-t p-3 text-sm">
+                  <button type="button" className="rounded-md border px-3 py-2 disabled:opacity-40"
+                    disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>
+                    {t("common.previous")}
+                  </button>
+                  <span aria-live="polite">{firstRow + 1}–{Math.min(firstRow + PAGE_SIZE, checkins.length)} / {checkins.length}</span>
+                  <button type="button" className="rounded-md border px-3 py-2 disabled:opacity-40"
+                    disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>
+                    {t("common.next")}
+                  </button>
+                </div>
+              )}
             </section>
           </>
         )

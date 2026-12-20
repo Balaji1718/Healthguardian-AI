@@ -65,7 +65,7 @@ function Checkin() {
   const online = useAppStore((s) => s.online);
   const { t, language } = useTranslation();
 
-  // Pure AI-driven check-in workspace: "composer" | "review"
+  // Check-in workspace: "composer" | "review"
   const [mode, setMode] = useState<"composer" | "review">("composer");
   const [activeSource, setActiveSource] = useState<CheckinSource>("conversational");
   const [date, setDate] = useState(() => checkinIdForDate(new Date()));
@@ -126,7 +126,9 @@ function Checkin() {
       setSymptoms(existing.symptoms ?? []);
       setSelectedTags(existing.tags ?? []);
       setObservations(existing.observations ?? []);
-    })();
+    })().catch(() => {
+      if (!cancelled && captureVersion.current === version) toast.error(t("common.error"));
+    });
     return () => {
       cancelled = true;
     };
@@ -337,6 +339,12 @@ function Checkin() {
         return;
       }
 
+      const validation = checkinSchema.safeParse(dataToSave);
+      if (!validation.success) {
+        const issue = validation.error.issues[0];
+        toast.error(issue ? issue.path.join(".") + " — " + issue.message : t("common.error"));
+        return;
+      }
       await saveCheckin(uid, new Date(`${date}T00:00:00`), {
         ...dataToSave,
         interpretationSource: interpretationSource ?? null,
@@ -345,7 +353,7 @@ function Checkin() {
           category: o.category, label: o.label, confidence: o.confidence,
           sourceText: o.sourceText, userConfirmed: true,
         })),
-        glucoseContext: dataToSave.bloodGlucose != null ? glucoseContext : "unknown",
+        ...(dataToSave.bloodGlucose != null ? { glucoseContext } : {}),
         source: activeSource,
         verificationStatus: "user_verified",
       });
@@ -428,6 +436,31 @@ function Checkin() {
       {/* ========================================================================= */}
       {mode === "composer" && (
         <div className="space-y-5 pt-2">
+          <Button type="button" variant="outline" disabled={extracting || busy}
+            onClick={() => {
+              // Open a fresh partial entry, never reuse an earlier extraction or attribution.
+              captureVersion.current++;
+              const today = checkinIdForDate(new Date());
+              captureDate.current = today;
+              setDate(today);
+              setForm(EMPTY);
+              setSelectedTags([]);
+              setSymptoms([]);
+              setObservations([]);
+              setGlucoseContext("unknown");
+              setSourceDoc(undefined);
+              setFieldConfidenceMap({});
+              setRawInputUtterance("");
+              setAmbiguityWarning(null);
+              setAmbiguityReasonsList([]);
+              setInterpretationSource(null);
+              setInterpretationResult(undefined);
+              setAnalysisResult(undefined);
+              setActiveSource("quick_checkin");
+              setMode("review");
+            }}>
+            {t("dashboard.quickCheckin")}
+          </Button>
           {/* Main Unified Input Bar */}
           <UnifiedCheckinComposer
             onTextSubmit={(text) => executeExtraction(text, "conversational", language)}
