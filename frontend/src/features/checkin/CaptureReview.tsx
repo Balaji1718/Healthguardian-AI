@@ -464,7 +464,11 @@ export function CaptureReview({
             <div className="flex items-center gap-2">
               <Input
                 type="number"
-                step={item.id === "sleepHours" || item.id === "weightKg" || item.id === "bloodGlucose" ? "0.1" : "1"}
+                step={
+                  item.id === "sleepHours" || item.id === "weightKg" || item.id === "bloodGlucose"
+                    ? "0.1"
+                    : "1"
+                }
                 min="0"
                 value={draftValue}
                 onChange={(e) => setDraftValue(e.target.value)}
@@ -473,8 +477,14 @@ export function CaptureReview({
                 autoFocus
               />
               {item.id === "bloodGlucose" && (
-                <select aria-label="Glucose unit" value={draftSecondary} onChange={(e) => setDraftSecondary(e.target.value)}>
-                  <option value="">Unit unknown</option><option>mg/dL</option><option>mmol/L</option>
+                <select
+                  aria-label="Glucose unit"
+                  value={draftSecondary}
+                  onChange={(e) => setDraftSecondary(e.target.value)}
+                >
+                  <option value="">Unit unknown</option>
+                  <option>mg/dL</option>
+                  <option>mmol/L</option>
                 </select>
               )}
               <span className="text-xs text-muted-foreground whitespace-nowrap">
@@ -1085,7 +1095,7 @@ export function CaptureReview({
           variant="ghost"
           size="sm"
           onClick={() => {
-            const target = loggedItems.find(item => item.canExclude)?.id || "sleepHours";
+            const target = loggedItems.find((item) => item.canExclude)?.id || "sleepHours";
             setShowAdditionalMetrics(true);
             startEditField(target);
           }}
@@ -1098,7 +1108,11 @@ export function CaptureReview({
         <Button
           type="button"
           onClick={() => void handleConfirmAction()}
-          disabled={busy || editingFieldId !== null || !Object.keys(reviewPatch(editedValues, includedFields)).length}
+          disabled={
+            busy ||
+            editingFieldId !== null ||
+            !Object.keys(reviewPatch(editedValues, includedFields)).length
+          }
           className="touch-press text-sm min-h-[48px] sm:min-h-[40px] px-6 gap-2 font-semibold shadow-xs bg-primary text-primary-foreground w-full sm:w-auto"
         >
           {busy ? (

@@ -164,18 +164,20 @@ export const TOOLS: ToolDefinition[] = [
         metric || undefined,
         Math.min(200, num(args["limit"], 60)),
       );
-      const data = records.filter((r) => r.sourceType !== "medical_report" || r.userVerified === true).map((r) => ({
-        metric: r.metric,
-        value: r.numericValue ?? r.valueText ?? null,
-        unit: r.unit ?? "",
-        at: localDateLabel(r.recordedAt),
-        source: r.sourceType,
-        sourceName: r.sourceName,
-        reference:
-          r.referenceText ||
-          (r.referenceLow != null ? `${r.referenceLow} - ${r.referenceHigh}` : ""),
-        flag: r.flag || "unknown",
-      }));
+      const data = records
+        .filter((r) => r.sourceType !== "medical_report" || r.userVerified === true)
+        .map((r) => ({
+          metric: r.metric,
+          value: r.numericValue ?? r.valueText ?? null,
+          unit: r.unit ?? "",
+          at: localDateLabel(r.recordedAt),
+          source: r.sourceType,
+          sourceName: r.sourceName,
+          reference:
+            r.referenceText ||
+            (r.referenceLow != null ? `${r.referenceLow} - ${r.referenceHigh}` : ""),
+          flag: r.flag || "unknown",
+        }));
       return {
         ok: true,
         data,
@@ -340,8 +342,7 @@ export const TOOLS: ToolDefinition[] = [
   },
   {
     name: "calculateRisk",
-    description:
-      "Read the deterministic risk assessment and general health score.",
+    description: "Read the deterministic risk assessment and general health score.",
     args: "{}",
     readOrWrite: "read",
     authorizationRequired: true,
@@ -489,15 +490,19 @@ export const TOOLS: ToolDefinition[] = [
       const reason = str(args["reason"]);
       if (!reason)
         return { ok: false, data: null, summary: "A reason is required.", error: "bad_args" };
-      const id = await createSupportRequest(uid, {
-        type: str(args["type"]) || "accountability",
-        reason,
-        message: str(args["message"]),
-        status: "open",
-        priority: (["low", "normal", "high"].includes(str(args["priority"]))
-          ? str(args["priority"])
-          : "normal") as "low" | "normal" | "high",
-      }, operationId);
+      const id = await createSupportRequest(
+        uid,
+        {
+          type: str(args["type"]) || "accountability",
+          reason,
+          message: str(args["message"]),
+          status: "open",
+          priority: (["low", "normal", "high"].includes(str(args["priority"]))
+            ? str(args["priority"])
+            : "normal") as "low" | "normal" | "high",
+        },
+        operationId,
+      );
       return { ok: true, data: { id }, summary: "Support request created." };
     },
   },

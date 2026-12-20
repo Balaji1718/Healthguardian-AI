@@ -20,7 +20,7 @@ import { UnifiedCheckinComposer } from "@/features/checkin/UnifiedCheckinCompose
 import { ConnectedFolderPanel } from "@/features/checkin/ConnectedFolderPanel";
 import { runOcr } from "@/services/ocr/ocr";
 import { validateFile } from "@/services/localStorage/documents";
-import { useTranslation } from "@/locales/i18n";
+import { translate, useTranslation } from "@/locales/i18n";
 import type { CheckinSource, DailyCheckin } from "@/models";
 
 export const Route = createFileRoute("/app/checkin")({
@@ -69,8 +69,10 @@ function Checkin() {
   const [mode, setMode] = useState<"composer" | "review">("composer");
   const [activeSource, setActiveSource] = useState<CheckinSource>("conversational");
   const [date, setDate] = useState(() => checkinIdForDate(new Date()));
-  const [glucoseContext, setGlucoseContext] = useState<NonNullable<DailyCheckin["glucoseContext"]>>("unknown");
-  const [interpretationSource, setInterpretationSource] = useState<DailyCheckin["interpretationSource"]>(null);
+  const [glucoseContext, setGlucoseContext] =
+    useState<NonNullable<DailyCheckin["glucoseContext"]>>("unknown");
+  const [interpretationSource, setInterpretationSource] =
+    useState<DailyCheckin["interpretationSource"]>(null);
   const captureVersion = useRef(0);
   const captureDate = useRef("");
   const [form, setForm] = useState<FormState>(EMPTY);
@@ -127,12 +129,13 @@ function Checkin() {
       setSelectedTags(existing.tags ?? []);
       setObservations(existing.observations ?? []);
     })().catch(() => {
-      if (!cancelled && captureVersion.current === version) toast.error(t("common.error"));
+      if (!cancelled && captureVersion.current === version)
+        toast.error(translate(language, "common.error"));
     });
     return () => {
       cancelled = true;
     };
-  }, [uid, date]);
+  }, [uid, date, language]);
 
   const getParsedData = (): Partial<DailyCheckin> => {
     const parsed = checkinSchema.safeParse({
@@ -197,7 +200,11 @@ function Checkin() {
     );
 
     try {
-      const res = await extractCheckinFromText(cleanText, lang, src === "ocr" || src === "file_import");
+      const res = await extractCheckinFromText(
+        cleanText,
+        lang,
+        src === "ocr" || src === "file_import",
+      );
 
       if (version !== captureVersion.current) return;
       if (res.emergency) {
@@ -350,8 +357,11 @@ function Checkin() {
         interpretationSource: interpretationSource ?? null,
         observations: dataToSave.observations?.map((o) => ({
           ...Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)),
-          category: o.category, label: o.label, confidence: o.confidence,
-          sourceText: o.sourceText, userConfirmed: true,
+          category: o.category,
+          label: o.label,
+          confidence: o.confidence,
+          sourceText: o.sourceText,
+          userConfirmed: true,
         })),
         ...(dataToSave.bloodGlucose != null ? { glucoseContext } : {}),
         source: activeSource,
@@ -436,7 +446,10 @@ function Checkin() {
       {/* ========================================================================= */}
       {mode === "composer" && (
         <div className="space-y-5 pt-2">
-          <Button type="button" variant="outline" disabled={extracting || busy}
+          <Button
+            type="button"
+            variant="outline"
+            disabled={extracting || busy}
             onClick={() => {
               // Open a fresh partial entry, never reuse an earlier extraction or attribution.
               captureVersion.current++;
@@ -458,7 +471,8 @@ function Checkin() {
               setAnalysisResult(undefined);
               setActiveSource("quick_checkin");
               setMode("review");
-            }}>
+            }}
+          >
             {t("dashboard.quickCheckin")}
           </Button>
           {/* Main Unified Input Bar */}
@@ -519,9 +533,14 @@ function Checkin() {
       {/* 2. UNIVERSAL CAPTURE REVIEW GATE (Phase 10A Verification Gate)             */}
       {/* ========================================================================= */}
       {mode === "review" && form["bloodGlucose"] && (
-        <label className="flex items-center gap-3">Glucose measurement timing
-          <select value={glucoseContext} onChange={(e) => setGlucoseContext(e.target.value as typeof glucoseContext)}>
-            <option value="unknown">Unknown</option><option value="fasting">Fasting</option>
+        <label className="flex items-center gap-3">
+          Glucose measurement timing
+          <select
+            value={glucoseContext}
+            onChange={(e) => setGlucoseContext(e.target.value as typeof glucoseContext)}
+          >
+            <option value="unknown">Unknown</option>
+            <option value="fasting">Fasting</option>
             <option value="nonfasting">Nonfasting</option>
           </select>
         </label>

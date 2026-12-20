@@ -120,7 +120,7 @@ function History() {
           : "";
       return {
         date: formattedDate,
-        value: metric === "bloodGlucose" ? glucoseMgDl(c) : c[metric] ?? null,
+        value: metric === "bloodGlucose" ? glucoseMgDl(c) : (c[metric] ?? null),
       };
     })
     .filter((p) => typeof p.value === "number");
@@ -320,13 +320,24 @@ function History() {
               </table>
               {pageCount > 1 && (
                 <div className="sticky left-0 flex items-center justify-between gap-2 border-t p-3 text-sm">
-                  <button type="button" className="rounded-md border px-3 py-2 disabled:opacity-40"
-                    disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>
+                  <button
+                    type="button"
+                    className="rounded-md border px-3 py-2 disabled:opacity-40"
+                    disabled={currentPage === 0}
+                    onClick={() => setPage(currentPage - 1)}
+                  >
                     {t("common.previous")}
                   </button>
-                  <span aria-live="polite">{firstRow + 1}–{Math.min(firstRow + PAGE_SIZE, checkins.length)} / {checkins.length}</span>
-                  <button type="button" className="rounded-md border px-3 py-2 disabled:opacity-40"
-                    disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>
+                  <span aria-live="polite">
+                    {firstRow + 1}–{Math.min(firstRow + PAGE_SIZE, checkins.length)} /{" "}
+                    {checkins.length}
+                  </span>
+                  <button
+                    type="button"
+                    className="rounded-md border px-3 py-2 disabled:opacity-40"
+                    disabled={currentPage + 1 >= pageCount}
+                    onClick={() => setPage(currentPage + 1)}
+                  >
                     {t("common.next")}
                   </button>
                 </div>

@@ -329,7 +329,11 @@ export async function listVerifiedResults(uid: string, reportId: string): Promis
  * Synchronizes verified medical report biomarkers into the canonical healthRecords collection.
  * Maintains atomic synchronization and provenance across all HealthGuardian subsystems.
  */
-export async function confirmReportResults(uid: string, reportId: string, results: MedicalResult[]) {
+export async function confirmReportResults(
+  uid: string,
+  reportId: string,
+  results: MedicalResult[],
+) {
   const reportRef = doc(reportsCol(uid), reportId);
   await runTransaction(getDb(), async (transaction) => {
     const snapshot = await transaction.get(reportRef);
@@ -339,26 +343,35 @@ export async function confirmReportResults(uid: string, reportId: string, result
     for (const [index, r] of results.entries()) {
       if (!r.userVerified) throw new Error("Report row requires confirmation.");
       const rowId = "row-" + index;
-      transaction.set(doc(resultsCol(uid, reportId), rowId), clean({ ...r, createdAt: serverTimestamp() }));
-      transaction.set(doc(recordsCol(uid), reportId + "_" + rowId), clean({
-        metric: r.testName,
-        numericValue: r.numericValue ?? null,
-        valueText: r.resultValue,
-        unit: r.unit ?? "",
-        referenceLow: r.referenceLow ?? null,
-        referenceHigh: r.referenceHigh ?? null,
-        referenceText: r.referenceText ?? "",
-        flag: r.flag ?? "unknown",
-        sourceType: "medical_report",
-        sourceId: reportId,
-        sourceName: report.reportTitle,
-        sourcePage: r.sourcePage ?? 1,
-        userVerified: true,
-        recordedAt: report.reportDate,
-        createdAt: serverTimestamp(),
-      }));
+      transaction.set(
+        doc(resultsCol(uid, reportId), rowId),
+        clean({ ...r, createdAt: serverTimestamp() }),
+      );
+      transaction.set(
+        doc(recordsCol(uid), reportId + "_" + rowId),
+        clean({
+          metric: r.testName,
+          numericValue: r.numericValue ?? null,
+          valueText: r.resultValue,
+          unit: r.unit ?? "",
+          referenceLow: r.referenceLow ?? null,
+          referenceHigh: r.referenceHigh ?? null,
+          referenceText: r.referenceText ?? "",
+          flag: r.flag ?? "unknown",
+          sourceType: "medical_report",
+          sourceId: reportId,
+          sourceName: report.reportTitle,
+          sourcePage: r.sourcePage ?? 1,
+          userVerified: true,
+          recordedAt: report.reportDate,
+          createdAt: serverTimestamp(),
+        }),
+      );
     }
-    transaction.update(reportRef, { verificationStatus: "verified", verifiedAt: serverTimestamp() });
+    transaction.update(reportRef, {
+      verificationStatus: "verified",
+      verifiedAt: serverTimestamp(),
+    });
   });
 }
 
@@ -375,24 +388,26 @@ export async function listAllVerifiedResults(uid: string, max = 200): Promise<Me
       fbLimit(max),
     );
     const snap = await getDocs(q);
-    return snap.docs.filter((d) => d.get("userVerified") === true).map((d) => {
-      const data = d.data() as HealthRecord;
-      return {
-        id: d.id,
-        testName: data.metric,
-        resultValue: data.valueText ?? String(data.numericValue ?? ""),
-        numericValue: data.numericValue ?? null,
-        unit: data.unit ?? "",
-        referenceLow: data.referenceLow ?? null,
-        referenceHigh: data.referenceHigh ?? null,
-        referenceText: data.referenceText ?? "",
-        flag: data.flag ?? "unknown",
-        userVerified: true,
-        sourcePage: data.sourcePage ?? 1,
-        verifiedAt: data.recordedAt ? toDate(data.recordedAt) : undefined,
-        createdAt: data.createdAt ? toDate(data.createdAt) : undefined,
-      };
-    });
+    return snap.docs
+      .filter((d) => d.get("userVerified") === true)
+      .map((d) => {
+        const data = d.data() as HealthRecord;
+        return {
+          id: d.id,
+          testName: data.metric,
+          resultValue: data.valueText ?? String(data.numericValue ?? ""),
+          numericValue: data.numericValue ?? null,
+          unit: data.unit ?? "",
+          referenceLow: data.referenceLow ?? null,
+          referenceHigh: data.referenceHigh ?? null,
+          referenceText: data.referenceText ?? "",
+          flag: data.flag ?? "unknown",
+          userVerified: true,
+          sourcePage: data.sourcePage ?? 1,
+          verifiedAt: data.recordedAt ? toDate(data.recordedAt) : undefined,
+          createdAt: data.createdAt ? toDate(data.createdAt) : undefined,
+        };
+      });
   } catch (err) {
     console.warn("Could not query canonical health records for medical results:", err);
     return [];
@@ -415,7 +430,11 @@ export async function listAssessments(uid: string, max = 20): Promise<RiskAssess
 
 /* ---------------------------------- goals --------------------------------- */
 
-async function createFromAction(collection: CollectionReference, payload: DocumentData, operationId?: string) {
+async function createFromAction(
+  collection: CollectionReference,
+  payload: DocumentData,
+  operationId?: string,
+) {
   if (!operationId) return (await addDoc(collection, payload)).id;
   const ref = doc(collection, operationId);
   await runTransaction(getDb(), async (transaction) => {
@@ -425,7 +444,11 @@ async function createFromAction(collection: CollectionReference, payload: Docume
 }
 
 export async function createGoal(uid: string, g: Goal, operationId?: string) {
-  return createFromAction(goalsCol(uid), clean({ ...g, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }), operationId);
+  return createFromAction(
+    goalsCol(uid),
+    clean({ ...g, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }),
+    operationId,
+  );
 }
 
 export async function updateGoal(uid: string, id: string, data: Partial<Goal>) {
@@ -459,12 +482,13 @@ export async function syncCheckinToGoals(uid: string, date: Date, data: Partial<
     const tomorrow = new Date(today);
     tomorrow.setDate(tomorrow.getDate() + 1);
     if (date >= tomorrow) return;
-    const recentForGoals = () => recentCheckins ??= listCheckins(uid, 7).then(rows =>
-      rows.filter(row => {
-        const logged = toDate(row.date);
-        return logged && logged >= start && logged < tomorrow;
-      }),
-    );
+    const recentForGoals = () =>
+      (recentCheckins ??= listCheckins(uid, 7).then((rows) =>
+        rows.filter((row) => {
+          const logged = toDate(row.date);
+          return logged && logged >= start && logged < tomorrow;
+        }),
+      ));
 
     for (const goal of activeGoals) {
       if (goal.frequency === "daily" && date < today) continue;
@@ -507,8 +531,10 @@ export async function syncCheckinToGoals(uid: string, date: Date, data: Partial<
             } else if (goal.frequency === "weekly") {
               const recent = await recentForGoals();
               const readings = recent
-                .map(c => c.sleepHours)
-                .filter((hours): hours is number => typeof hours === "number" && Number.isFinite(hours));
+                .map((c) => c.sleepHours)
+                .filter(
+                  (hours): hours is number => typeof hours === "number" && Number.isFinite(hours),
+                );
               if (!readings.length) break;
               const avg = readings.reduce((sum, hours) => sum + hours, 0) / readings.length;
               updatedProgress = Math.round(avg * 10) / 10;
@@ -556,7 +582,11 @@ export async function syncCheckinToGoals(uid: string, date: Date, data: Partial<
 /* ------------------------------ notifications ----------------------------- */
 
 export async function createNotification(uid: string, n: AppNotification, operationId?: string) {
-  return createFromAction(notificationsCol(uid), clean({ ...n, createdAt: serverTimestamp() }), operationId);
+  return createFromAction(
+    notificationsCol(uid),
+    clean({ ...n, createdAt: serverTimestamp() }),
+    operationId,
+  );
 }
 
 export async function listNotifications(uid: string, max = 50): Promise<AppNotification[]> {
@@ -635,7 +665,11 @@ export async function acknowledgeGuidance(uid: string, id: string) {
 /* ---------------------------- support requests ---------------------------- */
 
 export async function createSupportRequest(uid: string, r: SupportRequest, operationId?: string) {
-  return createFromAction(supportCol(uid), clean({ ...r, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }), operationId);
+  return createFromAction(
+    supportCol(uid),
+    clean({ ...r, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }),
+    operationId,
+  );
 }
 
 export async function listSupportRequests(uid: string, max = 30): Promise<SupportRequest[]> {
@@ -664,7 +698,8 @@ export async function deleteAllHealthData(uid: string) {
   const { getCurrentUserIdToken } = await import("./auth");
   const token = await getCurrentUserIdToken();
   const response = await fetch("/api/notifications/clear-schedules", {
-    method: "POST", signal: AbortSignal.timeout(15000),
+    method: "POST",
+    signal: AbortSignal.timeout(15000),
     headers: { Authorization: `Bearer ${token || ""}` },
   });
   if (!response.ok) throw new Error("Could not cancel scheduled notifications");

@@ -7,7 +7,8 @@ export function reviewPatch(values: Partial<DailyCheckin>, include: Record<strin
   for (const key of ["sleepHours", "waterGlasses", "exerciseMinutes", "weightKg"] as const) {
     if (include[key] && values[key] != null) patch[key] = values[key];
   }
-  if (patch.exerciseMinutes != null && values.exerciseType) patch.exerciseType = values.exerciseType;
+  if (patch.exerciseMinutes != null && values.exerciseType)
+    patch.exerciseType = values.exerciseType;
   if (include["wellbeing"] && values.wellbeing) patch.wellbeing = values.wellbeing;
   if (values.foodQuality) patch.foodQuality = values.foodQuality;
   if (include["bloodPressure"] && values.systolicBP != null && values.diastolicBP != null) {
@@ -22,6 +23,7 @@ export function reviewPatch(values: Partial<DailyCheckin>, include: Record<strin
   if (include["symptoms"] && values.symptoms?.length) patch.symptoms = values.symptoms;
   if (include["tags"] && values.tags?.length) patch.tags = values.tags;
   if (include["notes"] && values.notes) patch.notes = values.notes;
-  if (include["observations"] && values.observations?.length) patch.observations = values.observations;
+  if (include["observations"] && values.observations?.length)
+    patch.observations = values.observations;
   return patch;
 }
