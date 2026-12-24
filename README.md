@@ -1,5 +1,75 @@
 # HealthGuardian AI
 
+HealthGuardian AI is a preventive-health PWA for understanding health
+information, tracking day-to-day behavior, reviewing trends, and receiving
+context-aware preventive guidance.
+
+## Current architecture
+
+The repository contains both frontend Firebase logic and a meaningful Express
+backend boundary:
+
+- `frontend/` contains the React/Vite PWA and Firebase client-side behavior.
+- `backend/server.js` exposes authenticated AI completion, search,
+  interpretation, document-understanding, support-email, OTP, health, and
+  provider-status routes.
+- `backend/ai-provider-router.js` selects and falls back across configured
+  AI providers.
+- Firebase Admin is used by server-side authentication, notification, and
+  support paths.
+
+The frontend and backend are separate runtime surfaces, not a
+frontend-only application.
+
+## Health-safety disclaimer
+
+HealthGuardian AI is intended to support preventive-health awareness. It does
+not replace a doctor, diagnose diseases, prescribe medication, or change
+treatment. AI-generated guidance is informational and should not be treated as
+medical advice.
+
+## Environment variables
+
+Names only:
+
+- `PORT`
+- `CORS_ORIGIN`
+- `OPENROUTER_API_KEY`
+- `GROQ_API_KEY`
+- `NVIDIA_API_KEY`
+- `ZAI_API_KEY`
+- `REQUESTY_API_KEY`
+- `FLUXROUTER_API_KEY`
+- `MISTRAL_API_KEY`
+- `SAMBANOVA_API_KEY`
+- `COHERE_API_KEY`
+- `CEREBRAS_API_KEY`
+- `FIREBASE_PROJECT_ID`
+- `FIREBASE_CLIENT_EMAIL`
+- `FIREBASE_PRIVATE_KEY`
+- `FCM_INTERNAL_SECRET`
+
+The repository contains additional provider/model variables. No secret values
+are included here.
+
+## Current Verification Status
+
+Tests and scripts were not re-executed in this audit. The repository contains
+provider/router/i18n scripts and stored historical test output, but those
+artifacts are not current proof of the 2026-12-24 source state.
+
+No build, lint, provider, Firebase, OTP, support-email, or live deployment check
+is claimed as passed here.
+
+## Historical/older documentation
+
+The sections below are retained as historical repository context. They may
+contain older claims and have not been reverified in this audit.
+
+---
+
+# HealthGuardian AI
+
 This repository was restructured into a frontend/backend split without changing the application behavior.
 
 ## Structure
