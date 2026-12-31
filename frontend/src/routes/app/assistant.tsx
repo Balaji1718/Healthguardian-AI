@@ -1,31 +1,36 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Bot,
   CheckCircle2,
-  Compass,
-  FileText,
+  EyeOff,
   Globe,
   Loader2,
+  MessageSquare,
   Plus,
   RefreshCw,
   Sparkles,
+  Trash2,
   User,
 } from "lucide-react";
 import { toast } from "sonner";
-import { PageHeader } from "@/components/layout/AppShell";
-import { Disclaimer } from "@/components/common/States";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useUid } from "@/features/auth/useAuth";
-import {
-  deterministicEmergencyResponse,
-  runAgent,
-  type AgentOutcome,
-  type PendingAction,
-} from "@/features/agent/agent";
+import { getCurrentUserIdToken } from "@/services/firebase/auth";
+import { evaluateEmergencyGate } from "@/core/emergency";
+import { runAgent, type AgentOutcome, type PendingAction } from "@/features/agent/agent";
 import { TOOL_MAP } from "@/features/agent/tools";
-import { addMessage, createSession, updateSession } from "@/services/firebase/repositories";
+import {
+  addMessage,
+  createSession,
+  deleteAssistantSessionOnServer,
+  persistAssistantReplyOnServer,
+  recordConfirmedActionOnServer,
+} from "@/services/firebase/repositories";
+import { healthQueryKeys } from "@/features/health/queryKeys";
+import { useMessages, useSessions } from "@/features/health/queries";
 import { useAppStore } from "@/store/app";
 import { ContextualHelp } from "@/features/guide/ContextualHelp";
 import { MarkdownContent } from "@/features/agent/MarkdownContent";
@@ -99,6 +104,7 @@ function getStarterPrompts(t: (key: string) => string) {
 
 function Assistant() {
   const uid = useUid();
+  const qc = useQueryClient();
   const online = useAppStore((s) => s.online);
   const { t, language } = useTranslation();
   const [messages, setMessages] = useState<Bubble[]>([]);
@@ -107,10 +113,34 @@ function Assistant() {
   const [loadingPhase, setLoadingPhase] = useState<string>("Thinking…");
   const [webSearchEnabled, setWebSearchEnabled] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [isTemporary, setIsTemporary] = useState(false);
   const [pending, setPending] = useState<(PendingAction & { operationId: string }) | null>(null);
   const confirming = useRef(false);
   const generation = useRef(0);
+  const hydratedSessionRef = useRef<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+
+  const { data: sessions = [] } = useSessions(uid);
+  const { data: persistedMessages = [] } = useMessages(uid, isTemporary ? null : sessionId);
+
+  useEffect(() => {
+    if (
+      isTemporary ||
+      !sessionId ||
+      busy ||
+      hydratedSessionRef.current === sessionId ||
+      persistedMessages.length === 0
+    ) {
+      return;
+    }
+    hydratedSessionRef.current = sessionId;
+    setMessages(
+      persistedMessages.map((m) => ({
+        role: m.role === "assistant" ? "assistant" : "user",
+        content: m.content,
+      })),
+    );
+  }, [isTemporary, sessionId, persistedMessages, busy]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -126,6 +156,22 @@ function Assistant() {
     setPending(null);
     const history = messages.map((m) => ({ role: m.role, content: m.content }));
     setMessages((m) => [...m, { role: "user", content: text, timestamp: new Date() }]);
+
+    // Synchronous pre-Firestore, pre-AI offline emergency gate (WP13-R002)
+    const safeLang = language === "ta" || language === "hi" ? language : "en";
+    const emergencyGate = evaluateEmergencyGate({ text, language: safeLang });
+    if (emergencyGate.triggered) {
+      setMessages((m) => [
+        ...m,
+        {
+          role: "assistant",
+          content: emergencyGate.urgentMessage,
+          timestamp: new Date(),
+        },
+      ]);
+      return;
+    }
+
     setBusy(true);
 
     // Dynamic loading phase indicator
@@ -136,18 +182,20 @@ function Assistant() {
     );
 
     try {
-      const emergency = Boolean(deterministicEmergencyResponse(text, undefined, language));
-      let sid = sessionId;
-      if (!emergency) {
+      let sid = isTemporary ? null : sessionId;
+      if (!isTemporary) {
         if (!sid) {
           sid = await createSession(uid, {
-            title: text.slice(0, 60),
-            userIntent: "general_conversation",
-            status: "active",
+            title: text.slice(0, 80),
           });
+          hydratedSessionRef.current = sid;
           setSessionId(sid);
         }
-        await addMessage(uid, sid, { role: "user", content: text });
+        await addMessage(uid, sid, {
+          role: "user",
+          content: text,
+          operationId: crypto.randomUUID(),
+        });
       }
 
       const outcome = await runAgent({
@@ -163,16 +211,24 @@ function Assistant() {
         ...m,
         { role: "assistant", content: outcome.reply, outcome, timestamp: new Date() },
       ]);
-      setPending(outcome.pendingAction
-        ? { ...outcome.pendingAction, operationId: crypto.randomUUID() } : null);
+      setPending(
+        outcome.pendingAction
+          ? { ...outcome.pendingAction, operationId: crypto.randomUUID() }
+          : null,
+      );
 
-      if (!emergency && sid) {
-        await addMessage(uid, sid, {
-          role: "assistant",
-          content: outcome.reply,
-          relatedRecordIds: outcome.relatedRecordIds,
-        });
-        await updateSession(uid, sid, { userIntent: outcome.intent, lastActivityAt: new Date() });
+      if (!isTemporary && sid && outcome.agentState?.stopReason !== "emergency") {
+        const token = await getCurrentUserIdToken();
+        if (token) {
+          await persistAssistantReplyOnServer(token, sid, {
+            content: outcome.reply,
+            operationId: crypto.randomUUID(),
+          });
+        }
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: healthQueryKeys.sessions(uid) }),
+          qc.invalidateQueries({ queryKey: healthQueryKeys.messages(uid, sid) }),
+        ]);
       }
 
       if (!outcome.aiAvailable) {
@@ -199,17 +255,46 @@ function Assistant() {
     confirming.current = true;
     setBusy(true);
     try {
+      const token = await getCurrentUserIdToken();
+      if (!token) throw new Error("Sign in to confirm this action.");
+      const receipt = await recordConfirmedActionOnServer(token, {
+        actionName: pending.tool,
+        operationId: pending.operationId,
+        sessionId: isTemporary ? undefined : (sessionId ?? undefined),
+      });
+      if (receipt.duplicate) {
+        setPending(null);
+        return;
+      }
       const result = await tool.run({ uid, operationId: pending.operationId }, pending.args);
+      const replyContent = result.ok
+        ? `Done — ${result.summary}`
+        : `I couldn't do that: ${result.summary}`;
       setMessages((m) => [
         ...m,
         {
           role: "assistant",
-          content: result.ok ? `Done — ${result.summary}` : `I couldn't do that: ${result.summary}`,
+          content: replyContent,
           timestamp: new Date(),
         },
       ]);
+      if (result.ok) {
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: healthQueryKeys.goals(uid) }),
+          qc.invalidateQueries({ queryKey: healthQueryKeys.notifications(uid) }),
+          qc.invalidateQueries({ queryKey: ["supportRequests", uid] }),
+        ]);
+        if (!isTemporary && sessionId) {
+          await persistAssistantReplyOnServer(token, sessionId, {
+            content: replyContent,
+            operationId: `confirm_${pending.operationId}`,
+          });
+          await qc.invalidateQueries({ queryKey: healthQueryKeys.messages(uid, sessionId) });
+        }
+      }
       setPending(null);
     } catch {
+      setPending((prev) => (prev ? { ...prev, operationId: crypto.randomUUID() } : null));
       toast.error(t("common.error"));
     } finally {
       confirming.current = false;
@@ -226,9 +311,54 @@ function Assistant() {
 
   const handleClearChat = () => {
     generation.current++;
+    hydratedSessionRef.current = null;
     setMessages([]);
     setPending(null);
     setSessionId(null);
+  };
+
+  const handleSelectSession = (nextId: string) => {
+    if (!nextId || busy) return;
+    generation.current++;
+    hydratedSessionRef.current = null;
+    setIsTemporary(false);
+    setPending(null);
+    setMessages([]);
+    setSessionId(nextId);
+  };
+
+  const handleToggleTemporary = () => {
+    if (busy) return;
+    generation.current++;
+    hydratedSessionRef.current = null;
+    setMessages([]);
+    setPending(null);
+    setSessionId(null);
+    setIsTemporary((prev) => !prev);
+  };
+
+  const handleDeleteSession = async () => {
+    if (!uid || !sessionId || isTemporary || busy) return;
+    setBusy(true);
+    try {
+      const token = await getCurrentUserIdToken();
+      if (!token) throw new Error("Sign in to delete session.");
+      await deleteAssistantSessionOnServer(token, sessionId);
+      const deletedId = sessionId;
+      hydratedSessionRef.current = null;
+      setMessages([]);
+      setPending(null);
+      setSessionId(null);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: healthQueryKeys.sessions(uid) }),
+        qc.invalidateQueries({ queryKey: healthQueryKeys.messages(uid, deletedId) }),
+      ]);
+      toast.success(t("assistantUi.sessionDeleted"));
+    } catch {
+      toast.error(t("assistantUi.sessionDeleteError"));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -252,17 +382,72 @@ function Assistant() {
             <p className="text-xs text-muted-foreground">{t("assistant.subtitle")}</p>
           </div>
 
-          {messages.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
-              variant="ghost"
+              type="button"
+              variant={isTemporary ? "secondary" : "outline"}
               size="sm"
-              onClick={handleClearChat}
-              className="text-xs text-muted-foreground hover:text-foreground h-8 gap-1"
+              onClick={handleToggleTemporary}
+              disabled={busy}
+              className="text-xs h-8 gap-1"
+              aria-pressed={isTemporary}
             >
-              <RefreshCw className="size-3" /> {t("assistant.newChat") || "New chat"}
+              <EyeOff className="size-3" aria-hidden="true" />
+              <span>
+                {isTemporary ? t("assistantUi.temporaryActive") : t("assistantUi.temporaryMode")}
+              </span>
             </Button>
-          )}
+            {messages.length > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleClearChat}
+                className="text-xs text-muted-foreground hover:text-foreground h-8 gap-1"
+              >
+                <Plus className="size-3" aria-hidden="true" />{" "}
+                {t("assistant.newChat") || "New chat"}
+              </Button>
+            )}
+            {sessionId && !isTemporary && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => void handleDeleteSession()}
+                disabled={busy}
+                aria-label={t("assistantUi.deleteSession")}
+                className="text-xs text-muted-foreground hover:text-destructive h-8 gap-1"
+              >
+                <Trash2 className="size-3" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
         </div>
+        {isTemporary && (
+          <p role="status" className="mt-2 text-[11px] text-amber-700 dark:text-amber-300">
+            {t("assistantUi.temporaryNotice")}
+          </p>
+        )}
+        {!isTemporary && sessions.length > 0 && (
+          <div className="mt-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <MessageSquare className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            {sessions.slice(0, 8).map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => s.id && handleSelectSession(s.id)}
+                className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                  sessionId === s.id
+                    ? "border-primary bg-primary/10 font-medium text-primary"
+                    : "border-border text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {s.title}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Main Scrollable Chat Area */}

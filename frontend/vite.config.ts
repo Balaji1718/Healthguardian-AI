@@ -30,5 +30,28 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("firebase") || id.includes("@firebase")) return "vendor-firebase";
+          if (id.includes("three") || id.includes("@react-three")) return "vendor-3d";
+          if (id.includes("recharts") || id.includes("d3-")) return "vendor-charts";
+          if (id.includes("pdfjs-dist") || id.includes("tesseract.js")) return "vendor-ocr";
+          if (id.includes("@radix-ui") || id.includes("lucide-react") || id.includes("cmdk")) {
+            return "vendor-ui";
+          }
+          if (
+            id.includes("react-dom") ||
+            id.includes("node_modules/react/") ||
+            id.includes("node_modules\\react\\") ||
+            id.includes("@tanstack")
+          ) {
+            return "vendor-react";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

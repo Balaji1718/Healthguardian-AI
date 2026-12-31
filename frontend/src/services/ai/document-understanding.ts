@@ -1085,9 +1085,15 @@ export async function understandMedicalReport(
   function localResult(): DocumentUnderstandingResult {
     const fallbackCandidates = extractCandidatesLocally(pages);
     const unmatched = buildDocumentRegions(pages, { maxSpan: 1 }).filter((line) => {
-      if (!/\d[\d,.]*\s*(?:%|(?:mg|mmol|g|ng|pg|iu|u)\s*\/\s*(?:dl|l|ml)\b)/i.test(line.text)) return false;
-      return !fallbackCandidates.some(({ sourceRegion: row }) =>
-        row && row.page === line.page && row.startLine <= line.startLine && row.endLine >= line.startLine);
+      if (!/\d[\d,.]*\s*(?:%|(?:mg|mmol|g|ng|pg|iu|u)\s*\/\s*(?:dl|l|ml)\b)/i.test(line.text))
+        return false;
+      return !fallbackCandidates.some(
+        ({ sourceRegion: row }) =>
+          row &&
+          row.page === line.page &&
+          row.startLine <= line.startLine &&
+          row.endLine >= line.startLine,
+      );
     });
     return {
       ok: true,
@@ -1096,8 +1102,17 @@ export async function understandMedicalReport(
       reportDate: reportMeta.reportDate,
       sections: Array.from(new Set(fallbackCandidates.map((c) => c.section || "General Results"))),
       candidates: fallbackCandidates,
-      warnings: ["Processed using local deterministic table heuristics.",
-        ...unmatched.map((line) => "Check page " + line.page + ", line " + line.startLine + " for a possible missing result.")],
+      warnings: [
+        "Processed using local deterministic table heuristics.",
+        ...unmatched.map(
+          (line) =>
+            "Check page " +
+            line.page +
+            ", line " +
+            line.startLine +
+            " for a possible missing result.",
+        ),
+      ],
       possibleOmissions: unmatched.length,
       provider: "local_heuristic_fallback",
     };

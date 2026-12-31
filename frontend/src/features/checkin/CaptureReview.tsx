@@ -1,5 +1,5 @@
 import { reviewPatch } from "./reviewPatch";
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { Link } from "@tanstack/react-router";
 import {
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
   Check,
   X,
   Plus,
+  Trash2,
   ChevronDown,
   ChevronUp,
   HelpCircle,
@@ -49,6 +50,8 @@ export interface CaptureReviewProps {
   onEdit?: (() => void) | undefined;
   onConfirm: (includedData?: Partial<DailyCheckin>) => Promise<void>;
   onUpdateField?: ((field: string, value: string) => void) | undefined;
+  resetVersion?: number | undefined;
+  hasCustomChanges?: boolean | undefined;
   busy: boolean;
 }
 
@@ -75,6 +78,8 @@ export function CaptureReview({
   onEdit,
   onConfirm,
   onUpdateField,
+  resetVersion = 0,
+  hasCustomChanges = false,
   busy,
 }: CaptureReviewProps) {
   const { t } = useTranslation();
@@ -86,14 +91,11 @@ export function CaptureReview({
   const [editingFieldId, setEditingFieldId] = useState<string | null>(null);
   const [draftValue, setDraftValue] = useState<string>("");
   const [draftSecondary, setDraftSecondary] = useState<string>("");
-
-  // Synchronize when parent data updates
-  useEffect(() => {
-    setEditedValues((prev) => ({ ...data, ...prev }));
-  }, [data]);
+  const [fieldEditError, setFieldEditError] = useState<string | null>(null);
+  const [clearedFields, setClearedFields] = useState<Record<string, boolean>>({});
 
   // Track which fields the user has explicitly selected/included for save
-  const [includedFields, setIncludedFields] = useState<Record<string, boolean>>({
+  const [includedFields, setIncludedFields] = useState<Record<string, boolean>>(() => ({
     date: true,
     wellbeing: Boolean(data.wellbeing),
     sleepHours: data.sleepHours != null,
@@ -106,13 +108,49 @@ export function CaptureReview({
     tags: Boolean(data.tags && data.tags.length > 0),
     notes: Boolean(data.notes),
     observations: Boolean(data.observations && data.observations.length > 0),
-  });
+  }));
+
+  // Reset review state cleanly only on date change or explicit resetVersion bump (WP08-R001 / WP08-FINAL-001 / GAP-009)
+  const latestDataRef = useRef(data);
+  latestDataRef.current = data;
+  useEffect(() => {
+    const snap = latestDataRef.current;
+    setEditedValues({ ...snap });
+    setEditingFieldId(null);
+    setDraftValue("");
+    setDraftSecondary("");
+    setFieldEditError(null);
+    setClearedFields({});
+    setIncludedFields({
+      date: true,
+      wellbeing: Boolean(snap.wellbeing),
+      sleepHours: snap.sleepHours != null,
+      waterGlasses: snap.waterGlasses != null,
+      exerciseMinutes: snap.exerciseMinutes != null,
+      weightKg: snap.weightKg != null,
+      bloodPressure: snap.systolicBP != null && snap.diastolicBP != null,
+      bloodGlucose: snap.bloodGlucose != null,
+      symptoms: Boolean(snap.symptoms && snap.symptoms.length > 0),
+      tags: Boolean(snap.tags && snap.tags.length > 0),
+      notes: Boolean(snap.notes),
+      observations: Boolean(snap.observations && snap.observations.length > 0),
+    });
+  }, [date, resetVersion]);
 
   const toggleField = (fieldKey: string) => {
+    setClearedFields((prev) => ({ ...prev, [fieldKey]: false }));
     setIncludedFields((prev) => ({
       ...prev,
       [fieldKey]: !prev[fieldKey],
     }));
+  };
+
+  const toggleClearField = (fieldKey: string) => {
+    setClearedFields((prev) => {
+      const next = !prev[fieldKey];
+      setIncludedFields((inc) => ({ ...inc, [fieldKey]: !next }));
+      return { ...prev, [fieldKey]: next };
+    });
   };
 
   const startEditField = (fieldId: string) => {
@@ -154,6 +192,7 @@ export function CaptureReview({
 
     setDraftValue(initialVal);
     setDraftSecondary(secondaryVal);
+    setFieldEditError(null);
     setEditingFieldId(fieldId);
   };
 
@@ -161,10 +200,12 @@ export function CaptureReview({
     setEditingFieldId(null);
     setDraftValue("");
     setDraftSecondary("");
+    setFieldEditError(null);
   };
 
   const saveEditField = (fieldId: string) => {
     const updated = { ...editedValues };
+    setFieldEditError(null);
 
     switch (fieldId) {
       case "sleepHours": {
@@ -206,6 +247,14 @@ export function CaptureReview({
       case "bloodPressure": {
         const sys = draftValue.trim() ? parseInt(draftValue.trim(), 10) : null;
         const dia = draftSecondary.trim() ? parseInt(draftSecondary.trim(), 10) : null;
+        if ((sys != null) !== (dia != null)) {
+          setFieldEditError("Enter both systolic and diastolic values, or clear both.");
+          return;
+        }
+        if (sys != null && dia != null && sys <= dia) {
+          setFieldEditError("Systolic BP must be greater than diastolic BP.");
+          return;
+        }
         updated.systolicBP = sys != null && !isNaN(sys) ? sys : null;
         updated.diastolicBP = dia != null && !isNaN(dia) ? dia : null;
         onUpdateField?.("systolicBP", updated.systolicBP != null ? String(updated.systolicBP) : "");
@@ -240,6 +289,7 @@ export function CaptureReview({
     }
 
     setEditedValues(updated);
+    setClearedFields((prev) => ({ ...prev, [fieldId]: false }));
     setIncludedFields((prev) => ({ ...prev, [fieldId]: true }));
     setEditingFieldId(null);
   };
@@ -344,9 +394,9 @@ export function CaptureReview({
   const loggedItems = useMemo(() => items.filter((i) => i.hasValue), [items]);
   const unloggedItems = useMemo(() => items.filter((i) => !i.hasValue), [items]);
 
-  // Compute final payload with only user-included fields
+  // Compute final payload with included fields and explicit null clears
   const handleConfirmAction = async () => {
-    const finalPayload = reviewPatch(editedValues, includedFields);
+    const finalPayload = reviewPatch(editedValues, includedFields, clearedFields);
     await onConfirm(finalPayload);
   };
 
@@ -382,8 +432,9 @@ export function CaptureReview({
   };
 
   const renderFieldItem = (item: (typeof items)[0]) => {
+    const isCleared = Boolean(clearedFields[item.id]);
     const isIncluded = includedFields[item.id] ?? true;
-    const isHighlighted = item.hasValue && isIncluded;
+    const isHighlighted = !isCleared && item.hasValue && isIncluded;
     const isEditing = editingFieldId === item.id;
 
     if (isEditing) {
@@ -499,6 +550,8 @@ export function CaptureReview({
             </div>
           )}
 
+          {fieldEditError && <p className="text-[11px] text-destructive">{fieldEditError}</p>}
+
           <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-border/40">
             <button
               type="button"
@@ -548,7 +601,7 @@ export function CaptureReview({
               </button>
             )}
 
-            {/* Include/Exclude Toggle */}
+            {/* Include/Exclude Toggle (Keep existing) */}
             {item.canExclude && item.hasValue && (
               <button
                 type="button"
@@ -560,15 +613,36 @@ export function CaptureReview({
                 {isIncluded ? <Check className="size-4 text-primary" /> : <X className="size-4" />}
               </button>
             )}
+
+            {/* Explicit Clear (Delete) Toggle */}
+            {item.canExclude && (item.hasValue || isCleared) && (
+              <button
+                type="button"
+                onClick={() => toggleClearField(item.id)}
+                className={`touch-press size-7 rounded-lg flex items-center justify-center transition-colors ml-0.5 ${
+                  isCleared
+                    ? "bg-destructive/15 text-destructive"
+                    : "text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                }`}
+                title={isCleared ? "Undo clear" : "Clear stored value (delete)"}
+                aria-label={`${isCleared ? "Undo clear" : "Clear"} ${item.label}`}
+              >
+                <Trash2 className="size-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
         <span
           className={`font-semibold block ${
-            isHighlighted ? "text-foreground" : "text-muted-foreground/80 italic no-underline"
+            isCleared
+              ? "text-destructive line-through"
+              : isHighlighted
+                ? "text-foreground"
+                : "text-muted-foreground/80 italic no-underline"
           }`}
         >
-          {item.value}
+          {isCleared ? "Will clear stored value" : item.value}
         </span>
       </div>
     );
@@ -1111,7 +1185,8 @@ export function CaptureReview({
           disabled={
             busy ||
             editingFieldId !== null ||
-            !Object.keys(reviewPatch(editedValues, includedFields)).length
+            (!Object.keys(reviewPatch(editedValues, includedFields, clearedFields)).length &&
+              !hasCustomChanges)
           }
           className="touch-press text-sm min-h-[48px] sm:min-h-[40px] px-6 gap-2 font-semibold shadow-xs bg-primary text-primary-foreground w-full sm:w-auto"
         >

@@ -10,18 +10,41 @@ import { getFirebaseApp } from "@/services/firebase/config";
 import { getCurrentUserIdToken } from "@/services/firebase/auth";
 
 const vapidKey = import.meta.env["VITE_FIREBASE_VAPID_KEY"] as string | undefined;
-const TOKEN_KEY = "hg_push_token";
-export async function unsubscribeWebPush() {
-  const token = localStorage.getItem(TOKEN_KEY);
+const LEGACY_TOKEN_KEY = "hg_push_token";
+const tokenKeyForUid = (uid: string) => `hg_push_token:${uid}`;
+
+export async function unsubscribeWebPush(uid?: string) {
+  let token: string | null = null;
+  try {
+    token =
+      (uid ? localStorage.getItem(tokenKeyForUid(uid)) : null) ||
+      localStorage.getItem(LEGACY_TOKEN_KEY);
+  } catch {
+    return;
+  }
   if (!token) return;
-  const idToken = await getCurrentUserIdToken();
-  const res = await fetch("/api/notifications/unregister-token", {
-    method: "POST", signal: AbortSignal.timeout(10000),
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken || ""}` },
-    body: JSON.stringify({ token }),
-  });
-  if (!res.ok) throw new Error("Could not unsubscribe device");
-  localStorage.removeItem(TOKEN_KEY);
+  try {
+    const idToken = await getCurrentUserIdToken();
+    const res = await fetch("/api/notifications/tokens/revoke", {
+      method: "POST",
+      signal: AbortSignal.timeout(3000),
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken || ""}` },
+      body: JSON.stringify({ token }),
+    });
+    if (!res.ok) {
+      console.warn("Could not unsubscribe device token on server:", res.status);
+    }
+  } catch (err) {
+    // Bounded <=3s timeout: offline/failed unregister must never block logout
+    console.warn("Push token unregister skipped during logout:", err);
+  } finally {
+    try {
+      if (uid) localStorage.removeItem(tokenKeyForUid(uid));
+      localStorage.removeItem(LEGACY_TOKEN_KEY);
+    } catch {
+      /* Ignore */
+    }
+  }
 }
 
 export async function registerWebPush(uid: string): Promise<{
@@ -39,7 +62,9 @@ export async function registerWebPush(uid: string): Promise<{
   if (permission !== "granted") return { ok: false, reason: "permission_not_granted" };
 
   try {
-    const registration = await Promise.race([navigator.serviceWorker.ready, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Service worker unavailable")), 5000))]);
+    const existingReg = await navigator.serviceWorker.getRegistration("/sw.js");
+    const registration =
+      existingReg ?? (await navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }));
     const messaging = getMessaging(getFirebaseApp());
     const token = await getToken(messaging, {
       vapidKey,
@@ -49,13 +74,15 @@ export async function registerWebPush(uid: string): Promise<{
     if (!token) return { ok: false, reason: "token_unavailable" };
 
     const idToken = await getCurrentUserIdToken();
-    const res = await fetch("/api/notifications/register-token", {
-      method: "POST", signal: AbortSignal.timeout(10000),
+    const res = await fetch("/api/notifications/tokens/register", {
+      method: "POST",
+      signal: AbortSignal.timeout(10000),
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken || ""}` },
-      body: JSON.stringify({ uid, token, origin: window.location.origin }),
+      body: JSON.stringify({ token, origin: window.location.origin }),
     });
     if (!res.ok) throw new Error("Server registration failed");
-    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(tokenKeyForUid(uid), token);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
     return { ok: true, token };
   } catch (error) {
     console.warn("Web push registration failed:", error);

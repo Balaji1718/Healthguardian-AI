@@ -39,7 +39,10 @@ export async function showBrowserNotification(title: string, body: string): Prom
   // 1. Try Service Worker showNotification (works on mobile Chrome, Android PWA, modern mobile browsers)
   if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
     try {
-      const reg = await Promise.race([navigator.serviceWorker.ready, new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000))]);
+      const reg = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000)),
+      ]);
       if (reg && typeof reg.showNotification === "function") {
         await reg.showNotification(title, {
           body,
@@ -135,10 +138,16 @@ export async function pushNotification(
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken || ""}` },
     signal: AbortSignal.timeout(15000),
-    body: JSON.stringify({ uid, title: n.title, message: n.message, type: n.type,
-      category: n.category, priority: n.priority,
+    body: JSON.stringify({
+      uid,
+      title: n.title,
+      message: n.message,
+      type: n.type,
+      category: n.category,
+      priority: n.priority,
       dueAt: n.scheduledAt ? new Date(n.scheduledAt as Date).getTime() : undefined,
-      eventKey: n.id || `${n.type}:${n.category}:${checkinIdForDate(new Date())}` }),
+      eventKey: n.id || `${n.type}:${n.category}:${checkinIdForDate(new Date())}`,
+    }),
   });
   if (!res.ok) throw new Error(`Notification save failed: ${res.status}`);
   return (await res.json()).id as string;
@@ -207,7 +216,10 @@ export async function syncPatternNotifications(uid: string, patterns: DetectedPa
   } catch {
     seen = {};
   }
-  for (const p of patterns.filter((x) => x.severity >= 1).sort((a,b) => b.severity-a.severity).slice(0, 1)) {
+  for (const p of patterns
+    .filter((x) => x.severity >= 1)
+    .sort((a, b) => b.severity - a.severity)
+    .slice(0, 1)) {
     const key = `${uid}:${p.factor}`;
     if (seen[key] === today) continue;
     seen[key] = today;

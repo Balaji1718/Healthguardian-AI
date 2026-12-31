@@ -98,13 +98,13 @@ for (const ns of requiredNamespaces) {
   assert(hi[ns] !== undefined, `Namespace '${ns}' exists in hi.json`);
 }
 
-// 5. Verify all 12 Tour steps
-console.log("\n[Guided Tour Steps Completeness (12 Steps)]");
+// 5. Verify all 11 Tour steps
+console.log("\n[Guided Tour Steps Completeness (11 Steps)]");
 assert(en.tour && en.tour.steps, "en.tour.steps exists");
 assert(ta.tour && ta.tour.steps, "ta.tour.steps exists");
 assert(hi.tour && hi.tour.steps, "hi.tour.steps exists");
 
-for (let i = 1; i <= 12; i++) {
+for (let i = 1; i <= 11; i++) {
   const stepKey = String(i);
   const stepEn = en.tour?.steps?.[stepKey];
   const stepTa = ta.tour?.steps?.[stepKey];

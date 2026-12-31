@@ -65,6 +65,10 @@ export interface ExtractionResponse {
   emergencyMessage?: string | undefined;
   interpretationSource?: { provider: string; model: string; version: number } | undefined;
   provider?: string | undefined;
+  oad004Gated?: boolean | undefined;
+  mode?: string | undefined;
+  code?: string | undefined;
+  fallback?: boolean | undefined;
 }
 
 /**
@@ -74,20 +78,34 @@ export async function extractCheckinFromText(
   userText: string,
   language = "en",
   documentInput = false,
+  fetchFn: (path: string, init?: RequestInit) => Promise<Response> = aiFetch,
 ): Promise<ExtractionResponse> {
   const text = (userText || "").trim();
   if (!text) {
     return { ok: false, error: "Please enter your check-in description." };
   }
 
-  const localWarning = deterministicEmergencyResponse(text, undefined, language === "hi" || language === "ta" ? language : "en");
+  const localWarning = deterministicEmergencyResponse(
+    text,
+    undefined,
+    language === "hi" || language === "ta" ? language : "en",
+  );
   if (localWarning) return { ok: false, emergency: true, emergencyMessage: localWarning };
   try {
-    const res = await aiFetch("/api/ai/extract-checkin", {
+    let res = await fetchFn("/api/ai/extract-checkin", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, language, documentInput }),
     });
+
+    if (res.status === 403 || res.status === 503) {
+      // OAD-004 fail-closed / consent-fallback gate: fall back to deterministic local interpretation
+      res = await fetchFn("/api/ai/interpret-checkin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, language }),
+      });
+    }
 
     if (!res.ok) {
       return {
@@ -115,6 +133,8 @@ export async function extractCheckinFromText(
           interpretation: payload.interpretation,
           provider: payload.provider,
           interpretationSource: payload.interpretationSource,
+          oad004Gated: payload.oad004Gated,
+          mode: payload.mode,
         };
       }
     }

@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, LifeBuoy, Mail } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/AppShell";
@@ -13,7 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { useUid } from "@/features/auth/useAuth";
 import { useSupportRequests } from "@/features/health/queries";
 import { supportSchema } from "@/core/validation/schemas";
-import { createSupportRequest, toDate } from "@/services/firebase/repositories";
+import { toDate } from "@/services/firebase/repositories";
 import {
   formatSupportPriority,
   formatSupportStatus,
@@ -40,19 +40,75 @@ export const Route = createFileRoute("/app/support")({
   }),
 });
 
+function newSupportRequestId(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function SupportPage() {
   const uid = useUid();
   const qc = useQueryClient();
   const { t } = useTranslation();
-  const { data, isLoading, isError, refetch } = useSupportRequests(uid);
+  const { data: legacyData, isLoading, isError, refetch } = useSupportRequests(uid);
+  const { data: serverTickets } = useQuery({
+    queryKey: ["supportTickets", uid],
+    enabled: !!uid,
+    queryFn: async () => {
+      const idToken = await getFirebaseAuth().currentUser?.getIdToken();
+      if (!idToken) return [];
+      const res = await fetch("/api/support/tickets", {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!res.ok) return [];
+      const json = (await res.json()) as {
+        tickets?: Array<{
+          id: string;
+          requestId?: string;
+          summary?: string;
+          reason?: string;
+          status?: string;
+          createdAt?: unknown;
+        }>;
+      };
+      return json.tickets ?? [];
+    },
+  });
   const [form, setForm] = useState({
     type: "question",
     reason: "",
     message: "",
     priority: "normal" as "low" | "normal" | "high",
   });
+  const [pendingRequestId, setPendingRequestId] = useState<string>(() => newSupportRequestId());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+
+  const data = useMemo(() => {
+    const merged: Array<{ id: string; reason: string; status: string; createdAt?: unknown }> = [];
+    const seen = new Set<string>();
+    for (const item of serverTickets ?? []) {
+      const key = item.requestId || item.id;
+      seen.add(key);
+      merged.push({
+        id: item.id,
+        reason: item.summary ?? item.reason ?? "",
+        status: item.status ?? "received",
+        createdAt: item.createdAt,
+      });
+    }
+    for (const legacy of legacyData ?? []) {
+      const key = legacy.id || legacy.reason;
+      if (key && seen.has(key)) continue;
+      merged.push({
+        id: legacy.id ?? key,
+        reason: legacy.reason,
+        status: legacy.status,
+        createdAt: legacy.createdAt,
+      });
+    }
+    return merged;
+  }, [serverTickets, legacyData]);
 
   if (isLoading) return <LoadingState label={t("common.loading")} />;
   if (isError) return <ErrorState onRetry={() => void refetch()} />;
@@ -70,30 +126,35 @@ function SupportPage() {
     setErrors({});
     setBusy(true);
     try {
-      const requestId = await createSupportRequest(uid, {
-        type: form.type,
-        reason: form.reason,
-        message: form.message,
-        status: "open",
-        priority: form.priority,
-      });
-      try {
-        await fetch("/api/support/email", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...form,
-            userEmail: getFirebaseAuth().currentUser?.email ?? "",
-            userName: getFirebaseAuth().currentUser?.displayName ?? "",
-            requestId,
-          }),
-        });
-      } catch {
-        // Handled gracefully by local logging and ticket creation
+      const idToken = await getFirebaseAuth().currentUser?.getIdToken();
+      if (!idToken) {
+        throw new Error("Authentication required.");
       }
+      const res = await fetch("/api/support/email", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          ...form,
+          emailForwardingConsent: false,
+          requestId: pendingRequestId,
+        }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        stored?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !payload.ok || !payload.stored) {
+        throw new Error(payload.error || "Support ticket persistence failed.");
+      }
+      await qc.invalidateQueries({ queryKey: ["supportTickets", uid] });
       await qc.invalidateQueries({ queryKey: ["support"] });
+      setPendingRequestId(newSupportRequestId());
       setForm({ type: "question", reason: "", message: "", priority: "normal" });
-      toast.success("Support ticket submitted successfully. Our team will review your request.");
+      toast.success("Support ticket recorded.");
     } catch {
       toast.error(t("common.error"));
     } finally {
@@ -113,9 +174,9 @@ function SupportPage() {
         <div className="space-y-1">
           <p className="font-semibold text-foreground text-sm">Direct Support & Feedback Desk</p>
           <p className="text-xs text-muted-foreground leading-relaxed">
-            Have questions, encounter a bug, or want to suggest an improvement? Submit your ticket
-            below. All messages and requests are securely recorded and reviewed directly by our
-            engineering and product team.
+            Have questions, encounter a bug, or want to report a data correction? Your request is
+            recorded in your account support history. Product support does not provide medical or
+            emergency assistance.
           </p>
         </div>
       </div>

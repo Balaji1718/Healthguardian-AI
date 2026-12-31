@@ -1,0 +1,992 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function lifecyclePath(uid) {
+      return /databases/$(database)/documents/users/$(uid)/lifecycleState/main;
+    }
+
+    function hasActiveLifecycle(uid) {
+      return exists(lifecyclePath(uid))
+        && get(lifecyclePath(uid)).data.deletionState == 'none';
+    }
+
+    function hasValidSchemaVersion() {
+      return request.resource.data.schemaVersion is int
+        && request.resource.data.schemaVersion >= 2;
+    }
+
+    function matchesDataGeneration(uid) {
+      return hasActiveLifecycle(uid)
+        && request.resource.data.dataGeneration is int
+        && request.resource.data.dataGeneration == get(lifecyclePath(uid)).data.dataGeneration;
+    }
+
+    function validV2Write(uid) {
+      return hasValidSchemaVersion() && matchesDataGeneration(uid);
+    }
+
+    function isNullableNumber(field) {
+      return !(field in request.resource.data)
+        || request.resource.data[field] == null
+        || request.resource.data[field] is number;
+    }
+
+    function isNullableString(field, maxLen) {
+      return !(field in request.resource.data)
+        || request.resource.data[field] == null
+        || (request.resource.data[field] is string
+          && request.resource.data[field].size() <= maxLen);
+    }
+
+    function isValidConsentsMap(c) {
+      return c is map
+        && c.keys().hasOnly([
+          'aiCheckin',
+          'remoteOcr',
+          'assistantChat',
+          'voice',
+          'webSearch',
+          'docBackup'
+        ])
+        && c.keys().hasAll([
+          'aiCheckin',
+          'remoteOcr',
+          'assistantChat',
+          'voice',
+          'webSearch',
+          'docBackup'
+        ])
+        && c.aiCheckin is bool
+        && c.remoteOcr is bool
+        && c.assistantChat is bool
+        && c.voice is bool
+        && c.webSearch is bool
+        && c.docBackup is bool;
+    }
+
+    // =========================================================
+    // USER ROOT DOCUMENT
+    // /users/{uid}
+    // =========================================================
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'role',
+          'accountStatus',
+          'schemaVersion',
+          'adultConfirmed',
+          'createdAt',
+          'updatedAt',
+          'lastActiveAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'role',
+          'accountStatus',
+          'schemaVersion',
+          'adultConfirmed'
+        ])
+        && hasValidSchemaVersion()
+        && request.resource.data.uid == uid
+        && request.resource.data.role == 'user'
+        && request.resource.data.accountStatus == 'active'
+        && request.resource.data.adultConfirmed == true
+        && request.resource.data.email is string
+        && request.resource.data.email.size() >= 3
+        && request.resource.data.email.size() <= 160
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 2
+        && request.resource.data.displayName.size() <= 60;
+
+      allow update: if isOwner(uid)
+        && hasActiveLifecycle(uid)
+        && hasValidSchemaVersion()
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'role',
+          'accountStatus',
+          'schemaVersion',
+          'adultConfirmed',
+          'createdAt',
+          'updatedAt',
+          'lastActiveAt'
+        ])
+        && request.resource.data.schemaVersion >= resource.data.schemaVersion
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.accountStatus == resource.data.accountStatus
+        && request.resource.data.adultConfirmed == resource.data.adultConfirmed
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 2
+        && request.resource.data.displayName.size() <= 60;
+
+      // Account deletion requires server-authorized WP-02 job.
+      allow delete: if false;
+
+      // =======================================================
+      // SERVER-CONTROLLED OPERATIONAL SUBCOLLECTIONS
+      // =======================================================
+      match /lifecycleState/{docId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      match /migrationCheckpoint/{docId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      match /deletionJobs/{jobId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      match /syncLeases/{leaseId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      match /operationReceipts/{operationId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      match /tombstones/{entityKey} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      // =======================================================
+      // PERSONAL & HEALTH PROFILES
+      // =======================================================
+      match /profile/{docId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && docId == 'main'
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'firstName',
+            'lastName',
+            'dateOfBirth',
+            'gender',
+            'heightCm',
+            'preferredLanguage',
+            'timezone',
+            'trustedDeviceDefault',
+            'schemaVersion',
+            'dataGeneration',
+            'updatedAt'
+          ])
+          && request.resource.data.keys().hasAll([
+            'firstName',
+            'lastName',
+            'preferredLanguage',
+            'timezone',
+            'schemaVersion',
+            'dataGeneration'
+          ])
+          && request.resource.data.firstName is string
+          && request.resource.data.firstName.size() >= 1
+          && request.resource.data.firstName.size() <= 60
+          && request.resource.data.lastName is string
+          && request.resource.data.lastName.size() >= 1
+          && request.resource.data.lastName.size() <= 60
+          && request.resource.data.preferredLanguage in ['en', 'ta', 'hi']
+          && request.resource.data.timezone is string
+          && request.resource.data.timezone.size() >= 1
+          && request.resource.data.timezone.size() <= 64
+          && (!('heightCm' in request.resource.data)
+            || request.resource.data.heightCm == null
+            || (request.resource.data.heightCm is number
+              && request.resource.data.heightCm >= 50
+              && request.resource.data.heightCm <= 260))
+          && (!('trustedDeviceDefault' in request.resource.data)
+            || request.resource.data.trustedDeviceDefault is bool);
+        allow delete: if false;
+      }
+
+      match /healthProfile/{docId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && docId == 'main'
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'knownConditions',
+            'allergies',
+            'familyHistory',
+            'currentMedications',
+            'bloodGroup',
+            'baselineWeightKg',
+            'baselineHeightCm',
+            'healthPreferences',
+            'consents',
+            'consentRevision',
+            'consentUpdatedAt',
+            'emergencyNotes',
+            'schemaVersion',
+            'dataGeneration',
+            'updatedAt'
+          ])
+          && request.resource.data.keys().hasAll([
+            'consents',
+            'consentRevision',
+            'schemaVersion',
+            'dataGeneration'
+          ])
+          && isValidConsentsMap(request.resource.data.consents)
+          && request.resource.data.consentRevision is int
+          && request.resource.data.consentRevision >= 0
+          && isNullableString('emergencyNotes', 500);
+
+        allow update: if isOwner(uid)
+          && docId == 'main'
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'knownConditions',
+            'allergies',
+            'familyHistory',
+            'currentMedications',
+            'bloodGroup',
+            'baselineWeightKg',
+            'baselineHeightCm',
+            'healthPreferences',
+            'consents',
+            'consentRevision',
+            'consentUpdatedAt',
+            'emergencyNotes',
+            'schemaVersion',
+            'dataGeneration',
+            'updatedAt'
+          ])
+          && request.resource.data.keys().hasAll([
+            'consents',
+            'consentRevision',
+            'schemaVersion',
+            'dataGeneration'
+          ])
+          && isValidConsentsMap(request.resource.data.consents)
+          && request.resource.data.consentRevision is int
+          && (
+            (request.resource.data.consents == resource.data.consents
+              && request.resource.data.consentRevision == resource.data.consentRevision)
+            || (request.resource.data.consents != resource.data.consents
+              && request.resource.data.consentRevision == resource.data.consentRevision + 1)
+          )
+          && isNullableString('emergencyNotes', 500);
+        allow delete: if false;
+      }
+
+      // =======================================================
+      // CUSTOM TRACKERS & IMMUTABLE VERSIONS
+      // =======================================================
+      match /trackerDefinitions/{trackerId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'trackerId',
+            'label',
+            'description',
+            'currentVersion',
+            'isStandard',
+            'isSensitive',
+            'visible',
+            'archived',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt',
+            'updatedAt'
+          ])
+          && request.resource.data.keys().hasAll([
+            'trackerId',
+            'label',
+            'currentVersion',
+            'schemaVersion',
+            'dataGeneration'
+          ])
+          && request.resource.data.trackerId == trackerId
+          && request.resource.data.label is string
+          && request.resource.data.label.size() >= 1
+          && request.resource.data.label.size() <= 60
+          && isNullableString('description', 200)
+          && request.resource.data.currentVersion is int
+          && request.resource.data.currentVersion >= 1;
+        allow delete: if false;
+
+        match /versions/{version} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid)
+            && validV2Write(uid)
+            && request.resource.data.keys().hasOnly([
+              'version',
+              'valueKind',
+              'unit',
+              'scaleMin',
+              'scaleMax',
+              'categories',
+              'allowMultiplePerDay',
+              'schemaVersion',
+              'dataGeneration',
+              'createdAt'
+            ])
+            && request.resource.data.keys().hasAll([
+              'version',
+              'valueKind',
+              'schemaVersion',
+              'dataGeneration'
+            ])
+            && request.resource.data.version is int
+            && request.resource.data.version >= 1
+            && string(request.resource.data.version) == version
+            && request.resource.data.valueKind in [
+              'number',
+              'duration',
+              'boolean',
+              'rating',
+              'categorical',
+              'text'
+            ];
+          allow update, delete: if false;
+        }
+      }
+
+      // =======================================================
+      // DAILY CHECK-INS & HEALTH RECORDS
+      // =======================================================
+      match /dailyCheckins/{checkinId} {
+        allow read: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+          && validV2Write(uid)
+          && checkinId.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && request.resource.data.keys().hasOnly([
+            'dateCivil',
+            'date',
+            'recordedTimezone',
+            'revision',
+            'lastOperationId',
+            'sleepHours',
+            'waterGlasses',
+            'exerciseMinutes',
+            'exerciseType',
+            'foodQuality',
+            'weightKg',
+            'symptoms',
+            'wellbeing',
+            'systolicBP',
+            'diastolicBP',
+            'bloodGlucose',
+            'bloodGlucoseUnit',
+            'glucoseContext',
+            'notes',
+            'customValues',
+            'fieldProvenance',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt',
+            'updatedAt'
+          ])
+          && request.resource.data.keys().hasAll([
+            'dateCivil',
+            'recordedTimezone',
+            'revision',
+            'schemaVersion',
+            'dataGeneration'
+          ])
+          && request.resource.data.dateCivil == checkinId
+          && request.resource.data.recordedTimezone is string
+          && request.resource.data.recordedTimezone.size() >= 1
+          && request.resource.data.recordedTimezone.size() <= 64
+          && request.resource.data.revision == 1
+          && isNullableNumber('sleepHours')
+          && isNullableNumber('waterGlasses')
+          && isNullableNumber('exerciseMinutes')
+          && isNullableNumber('weightKg')
+          && isNullableNumber('systolicBP')
+          && isNullableNumber('diastolicBP')
+          && isNullableNumber('bloodGlucose');
+
+        allow update: if isOwner(uid)
+          && validV2Write(uid)
+          && checkinId.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && request.resource.data.keys().hasOnly([
+            'dateCivil',
+            'date',
+            'recordedTimezone',
+            'revision',
+            'lastOperationId',
+            'sleepHours',
+            'waterGlasses',
+            'exerciseMinutes',
+            'exerciseType',
+            'foodQuality',
+            'weightKg',
+            'symptoms',
+            'wellbeing',
+            'systolicBP',
+            'diastolicBP',
+            'bloodGlucose',
+            'bloodGlucoseUnit',
+            'glucoseContext',
+            'notes',
+            'customValues',
+            'fieldProvenance',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt',
+            'updatedAt'
+          ])
+          && request.resource.data.dateCivil == resource.data.dateCivil
+          && request.resource.data.recordedTimezone == resource.data.recordedTimezone
+          && request.resource.data.revision is int
+          && request.resource.data.revision == resource.data.revision + 1
+          && isNullableNumber('sleepHours')
+          && isNullableNumber('waterGlasses')
+          && isNullableNumber('exerciseMinutes')
+          && isNullableNumber('weightKg')
+          && isNullableNumber('systolicBP')
+          && isNullableNumber('diastolicBP')
+          && isNullableNumber('bloodGlucose');
+
+        // Direct client delete disabled until WP-07 tombstone/receipt tx boundary.
+        allow delete: if false;
+      }
+
+      match /healthRecords/{recordId} {
+        allow read: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'metric',
+            'occurrenceId',
+            'definitionVersion',
+            'valueKind',
+            'numericValue',
+            'booleanValue',
+            'valueText',
+            'unit',
+            'sourceType',
+            'sourceId',
+            'userVerified',
+            'recordedAt',
+            'recordedCivilDate',
+            'recordedTimezone',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt'
+          ])
+          && request.resource.data.keys().hasAll([
+            'metric',
+            'sourceType',
+            'sourceId',
+            'userVerified',
+            'recordedCivilDate',
+            'recordedTimezone',
+            'schemaVersion',
+            'dataGeneration'
+          ])
+          && request.resource.data.metric is string
+          && request.resource.data.metric.size() >= 1
+          && request.resource.data.sourceType in [
+            'daily_checkin',
+            'verified_manual_entry'
+          ]
+          && request.resource.data.sourceId is string
+          && request.resource.data.userVerified is bool
+          && request.resource.data.recordedCivilDate is string
+          && request.resource.data.recordedCivilDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && request.resource.data.recordedTimezone is string
+          && isNullableNumber('numericValue');
+
+        allow update: if isOwner(uid)
+          && validV2Write(uid)
+          && resource.data.sourceType in ['daily_checkin', 'verified_manual_entry']
+          && request.resource.data.keys().hasOnly([
+            'metric',
+            'occurrenceId',
+            'definitionVersion',
+            'valueKind',
+            'numericValue',
+            'booleanValue',
+            'valueText',
+            'unit',
+            'sourceType',
+            'sourceId',
+            'userVerified',
+            'recordedAt',
+            'recordedCivilDate',
+            'recordedTimezone',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt'
+          ])
+          && request.resource.data.metric == resource.data.metric
+          && request.resource.data.sourceType == resource.data.sourceType
+          && request.resource.data.recordedCivilDate == resource.data.recordedCivilDate
+          && isNullableNumber('numericValue');
+
+        // Direct client delete disabled until WP-07/WP-12 tombstone/atomic delete boundary.
+        allow delete: if false;
+      }
+
+      // =======================================================
+      // MEDICAL REPORTS & RESULTS
+      // =======================================================
+      match /medicalReports/{reportId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'reportTitle',
+            'reportType',
+            'documentType',
+            'reportDate',
+            'laboratoryName',
+            'uploadedAt',
+            'ocrStatus',
+            'verificationStatus',
+            'verifiedAt',
+            'localFileId',
+            'pageCount',
+            'notes',
+            'schemaVersion',
+            'dataGeneration'
+          ])
+          && request.resource.data.keys().hasAll([
+            'reportTitle',
+            'reportType',
+            'ocrStatus',
+            'verificationStatus',
+            'localFileId',
+            'schemaVersion',
+            'dataGeneration'
+          ])
+          && request.resource.data.reportTitle is string
+          && request.resource.data.reportTitle.size() >= 1
+          && request.resource.data.reportTitle.size() <= 160
+          && request.resource.data.ocrStatus in ['pending', 'processing', 'completed', 'failed']
+          && request.resource.data.verificationStatus in ['pending', 'verified', 'rejected']
+          && request.resource.data.localFileId is string;
+        allow delete: if false;
+
+        match /results/{resultId} {
+          allow read: if isOwner(uid);
+          allow create, update: if isOwner(uid)
+            && validV2Write(uid)
+            && request.resource.data.keys().hasOnly([
+              'testName',
+              'value',
+              'numericValue',
+              'unit',
+              'referenceRange',
+              'flag',
+              'verified',
+              'schemaVersion',
+              'dataGeneration',
+              'createdAt'
+            ])
+            && request.resource.data.keys().hasAll([
+              'testName',
+              'verified',
+              'schemaVersion',
+              'dataGeneration'
+            ])
+            && request.resource.data.testName is string
+            && request.resource.data.testName.size() >= 1
+            && request.resource.data.verified is bool;
+          allow delete: if false;
+        }
+      }
+
+      // Server/pipeline-derived assessments and specialist guidance (client read-only).
+      match /riskAssessments/{assessmentId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      match /specialistGuidance/{guidanceId} {
+        allow read: if isOwner(uid);
+        allow write: if false;
+      }
+
+      // =======================================================
+      // GOALS, IMMUTABLE SCHEDULE VERSIONS & PERIOD LOGS
+      // =======================================================
+      match /goals/{goalId} {
+        allow read: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'title',
+            'goalType',
+            'targetKind',
+            'currentVersion',
+            'startDate',
+            'endDate',
+            'status',
+            'progressValue',
+            'lastEvaluatedAt',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt',
+            'updatedAt'
+          ])
+          && request.resource.data.keys().hasAll([
+            'title',
+            'goalType',
+            'targetKind',
+            'currentVersion',
+            'startDate',
+            'status',
+            'schemaVersion',
+            'dataGeneration'
+          ])
+          && request.resource.data.title is string
+          && request.resource.data.title.size() >= 3
+          && request.resource.data.title.size() <= 80
+          && request.resource.data.targetKind in [
+            'completion',
+            'count',
+            'duration',
+            'quantity',
+            'reading'
+          ]
+          && request.resource.data.currentVersion == 1
+          && request.resource.data.startDate is string
+          && request.resource.data.startDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+          && request.resource.data.status in ['active', 'paused', 'completed', 'archived']
+          && !('lastEvaluatedAt' in request.resource.data)
+          && (!('progressValue' in request.resource.data)
+            || request.resource.data.progressValue == 0);
+
+        allow update: if isOwner(uid)
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'title',
+            'goalType',
+            'targetKind',
+            'currentVersion',
+            'startDate',
+            'endDate',
+            'status',
+            'progressValue',
+            'lastEvaluatedAt',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt',
+            'updatedAt'
+          ])
+          && request.resource.data.title is string
+          && request.resource.data.title.size() >= 3
+          && request.resource.data.title.size() <= 80
+          && request.resource.data.status in ['active', 'paused', 'completed', 'archived']
+          && (
+            ('progressValue' in resource.data
+              && 'progressValue' in request.resource.data
+              && request.resource.data.progressValue == resource.data.progressValue)
+            || (!('progressValue' in resource.data)
+              && !('progressValue' in request.resource.data))
+          )
+          && (
+            ('lastEvaluatedAt' in resource.data
+              && 'lastEvaluatedAt' in request.resource.data
+              && request.resource.data.lastEvaluatedAt == resource.data.lastEvaluatedAt)
+            || (!('lastEvaluatedAt' in resource.data)
+              && !('lastEvaluatedAt' in request.resource.data))
+          );
+
+        allow delete: if false;
+
+        match /scheduleVersions/{version} {
+          allow read: if isOwner(uid);
+          allow create: if isOwner(uid)
+            && validV2Write(uid)
+            && request.resource.data.keys().hasOnly([
+              'version',
+              'effectiveFrom',
+              'frequency',
+              'weekdays',
+              'targetValue',
+              'unit',
+              'comparator',
+              'schemaVersion',
+              'dataGeneration',
+              'createdAt'
+            ])
+            && request.resource.data.keys().hasAll([
+              'version',
+              'effectiveFrom',
+              'frequency',
+              'schemaVersion',
+              'dataGeneration'
+            ])
+            && request.resource.data.version is int
+            && request.resource.data.version >= 1
+            && string(request.resource.data.version) == version
+            && request.resource.data.effectiveFrom is string
+            && request.resource.data.effectiveFrom.matches('^\\d{4}-\\d{2}-\\d{2}$')
+            && request.resource.data.frequency in [
+              'daily',
+              'weekdays',
+              'weekly',
+              'monthly',
+              'once'
+            ];
+          allow update, delete: if false;
+        }
+
+        match /periodLogs/{monthKey} {
+          allow read: if isOwner(uid);
+          allow create, update: if isOwner(uid)
+            && validV2Write(uid)
+            && request.resource.data.keys().hasOnly([
+              'monthKey',
+              'entries',
+              'schemaVersion',
+              'dataGeneration',
+              'updatedAt'
+            ])
+            && request.resource.data.keys().hasAll([
+              'monthKey',
+              'entries',
+              'schemaVersion',
+              'dataGeneration'
+            ])
+            && monthKey.matches('^\\d{4}-\\d{2}$')
+            && request.resource.data.monthKey == monthKey
+            && request.resource.data.entries is map
+            && request.resource.data.entries.keys().size() <= 31;
+          allow delete: if false;
+        }
+      }
+
+      // =======================================================
+      // NOTIFICATIONS, ASSISTANT SESSIONS, SUPPORT, TOKENS, BACKUPS
+      // =======================================================
+      match /notifications/{notificationId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'type',
+            'category',
+            'title',
+            'message',
+            'priority',
+            'status',
+            'scheduledAt',
+            'deliveredAt',
+            'relatedRecordId',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt'
+          ])
+          && request.resource.data.status in [
+            'pending',
+            'scheduled',
+            'delivered',
+            'read',
+            'dismissed',
+            'cancelled'
+          ];
+        allow delete: if false;
+      }
+
+      match /agentSessions/{sessionId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'title',
+            'isTemporary',
+            'messageCount',
+            'lastActivityAt',
+            'expiresAt',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt'
+          ])
+          && request.resource.data.keys().hasAll([
+            'title',
+            'isTemporary',
+            'schemaVersion',
+            'dataGeneration'
+          ])
+          && request.resource.data.title is string
+          && request.resource.data.title.size() >= 1
+          && request.resource.data.title.size() <= 80
+          && request.resource.data.isTemporary == false;
+        allow delete: if false;
+
+        match /messages/{messageId} {
+          allow read: if isOwner(uid);
+          // Clients can only create user-authored messages; assistant/system messages are server-written.
+          allow create: if isOwner(uid)
+            && validV2Write(uid)
+            && request.resource.data.keys().hasOnly([
+              'role',
+              'content',
+              'operationId',
+              'schemaVersion',
+              'dataGeneration',
+              'createdAt'
+            ])
+            && request.resource.data.keys().hasAll([
+              'role',
+              'content',
+              'schemaVersion',
+              'dataGeneration'
+            ])
+            && request.resource.data.role == 'user'
+            && request.resource.data.content is string
+            && request.resource.data.content.size() >= 1
+            && request.resource.data.content.size() <= 8000;
+          allow update, delete: if false;
+        }
+      }
+
+      match /supportRequests/{requestId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'category',
+            'subject',
+            'message',
+            'status',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt'
+          ])
+          && request.resource.data.status == 'open';
+        allow update, delete: if false;
+      }
+
+      match /deviceTokens/{tokenId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'token',
+            'origin',
+            'schemaVersion',
+            'dataGeneration',
+            'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      match /backupSnapshots/{backupId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'backupId',
+            'archiveFormatVersion',
+            'destinationId',
+            'includesDocuments',
+            'recordCounts',
+            'payloadSha256',
+            'sizeBytes',
+            'deletionStatus',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt',
+            'expiresAt'
+          ])
+          && request.resource.data.keys().hasAll([
+            'backupId',
+            'archiveFormatVersion',
+            'destinationId',
+            'includesDocuments',
+            'payloadSha256',
+            'sizeBytes',
+            'deletionStatus',
+            'schemaVersion',
+            'dataGeneration'
+          ])
+          && request.resource.data.backupId == backupId
+          && request.resource.data.archiveFormatVersion is string
+          && request.resource.data.includesDocuments is bool
+          && request.resource.data.payloadSha256 is string
+          && request.resource.data.sizeBytes is int
+          && request.resource.data.sizeBytes >= 0
+          && request.resource.data.deletionStatus == 'active';
+
+        // Clients cannot forge deletionStatus == 'deleted'.
+        allow update: if isOwner(uid)
+          && validV2Write(uid)
+          && request.resource.data.keys().hasOnly([
+            'backupId',
+            'archiveFormatVersion',
+            'destinationId',
+            'includesDocuments',
+            'recordCounts',
+            'payloadSha256',
+            'sizeBytes',
+            'deletionStatus',
+            'schemaVersion',
+            'dataGeneration',
+            'createdAt',
+            'expiresAt'
+          ])
+          && request.resource.data.backupId == resource.data.backupId
+          && request.resource.data.deletionStatus == resource.data.deletionStatus;
+        allow delete: if false;
+      }
+    }
+
+    // =========================================================
+    // TOP-LEVEL SERVER-ONLY OPERATIONAL COLLECTIONS
+    // =========================================================
+    match /aiUsage/{docId} {
+      allow read, write: if false;
+    }
+
+    match /notificationSchedules/{uid} {
+      allow read, write: if false;
+    }
+
+    match /notificationJobs/{jobId} {
+      allow read, write: if false;
+    }
+
+    match /notificationControls/{uid} {
+      allow read, write: if false;
+    }
+
+    match /pushTokenOwners/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    match /supportTickets/{ticketId} {
+      allow read, write: if false;
+    }
+
+    match /otpSessions/{sessionId} {
+      allow read, write: if false;
+    }
+  }
+}

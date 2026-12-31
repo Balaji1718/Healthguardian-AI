@@ -387,7 +387,10 @@ export function AnatomicalScene({
           if (bounds.isEmpty()) throw new Error("The model has no visible geometry.");
           const center = bounds.getCenter(new THREE.Vector3());
           const size = bounds.getSize(new THREE.Vector3());
-          const distance = Math.max(size.y, size.x / camera.aspect) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) * 1.15;
+          const distance =
+            (Math.max(size.y, size.x / camera.aspect) /
+              (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)))) *
+            1.15;
           controls.target.copy(center);
           camera.position.set(center.x, center.y, center.z + distance);
           camera.far = Math.max(50, distance * 10);
@@ -406,7 +409,9 @@ export function AnatomicalScene({
             `[AnatomicalScene#${instanceId}] Exception during GLTF success callback:`,
             traverseErr,
           );
-          setLoadError(traverseErr instanceof Error ? traverseErr.message : "Error processing 3D model");
+          setLoadError(
+            traverseErr instanceof Error ? traverseErr.message : "Error processing 3D model",
+          );
           setIsLoading(false);
         }
       },
@@ -693,8 +698,13 @@ export function AnatomicalScene({
 
       {/* Loading Overlay */}
       {loadError && (
-        <button type="button" className="absolute bottom-16 left-1/2 -translate-x-1/2 z-30 rounded-lg border bg-background px-4 py-2 text-sm"
-          onClick={() => setForce2D(true)}>Use 2D map</button>
+        <button
+          type="button"
+          className="absolute bottom-16 left-1/2 -translate-x-1/2 z-30 rounded-lg border bg-background px-4 py-2 text-sm"
+          onClick={() => setForce2D(true)}
+        >
+          Use 2D map
+        </button>
       )}
       {(isLoading || loadError) && (
         <LoadingOverlay

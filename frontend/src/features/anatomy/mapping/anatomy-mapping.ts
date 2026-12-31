@@ -1,3 +1,4 @@
+import { CLINICAL_REVIEW_APPROVED } from "@/core/constants/health";
 import { glucoseMgDl } from "@/core/glucose";
 import type { DailyCheckin, MedicalResult } from "@/models";
 import type { DetectedPattern } from "@/features/healthRisk/engine";
@@ -19,6 +20,18 @@ export function mapHealthDataToAnatomy(
   verifiedResults: MedicalResult[] = [],
   patterns: DetectedPattern[] = [],
 ): Record<AnatomicalRegionId, AnatomicalRegionState> {
+  if (!CLINICAL_REVIEW_APPROVED) {
+    const gated: Partial<Record<AnatomicalRegionId, AnatomicalRegionState>> = {};
+    for (const region of Object.values(ANATOMICAL_REGIONS)) {
+      gated[region.id] = buildRegionState(
+        region.id,
+        "NO_DATA",
+        "Clinical interpretation disabled pending qualified medical review (OAD-005).",
+        [],
+      );
+    }
+    return gated as Record<AnatomicalRegionId, AnatomicalRegionState>;
+  }
   const latestCheckin = checkins[0];
   const regionStates: Partial<Record<AnatomicalRegionId, AnatomicalRegionState>> = {};
 
@@ -294,7 +307,8 @@ export function mapHealthDataToAnatomy(
       });
 
       if (bg === null || !fasting) {
-        explanation = "Glucose recorded. A confirmed unit and fasting context are needed for fasting-range assessment.";
+        explanation =
+          "Glucose recorded. A confirmed unit and fasting context are needed for fasting-range assessment.";
       } else if (bg >= 126) {
         status = "REVIEW_REQUIRED";
         explanation =

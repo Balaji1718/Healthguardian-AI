@@ -1,12 +1,14 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Camera,
   CheckCircle2,
+  Edit3,
   FileText,
   Image as ImageIcon,
   Loader2,
+  RotateCcw,
   ScanLine,
   Trash2,
   Upload,
@@ -20,13 +22,19 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useUid } from "@/features/auth/useAuth";
-import { useReports, useResults } from "@/features/health/queries";
+import {
+  healthQueryKeys,
+  invalidateReportRelatedQueries,
+  useReportsInfinite,
+  useResults,
+} from "@/features/health/queries";
 import { reportMetaSchema } from "@/core/validation/schemas";
 import { useCapabilities } from "@/core/capabilities";
 import {
   ALLOWED_MIME,
   deleteLocalDocument,
   getLocalDocument,
+  getLocalStorageError,
   saveLocalDocument,
   validateFile,
 } from "@/services/localStorage/documents";
@@ -37,10 +45,17 @@ import {
 } from "@/services/ai/document-understanding";
 import { ReportVerificationPanel } from "@/features/reports/ReportVerificationPanel";
 import {
+  deleteReportDraft,
+  listReportDrafts,
+  saveReportDraft,
+  type ReportReviewDraft,
+} from "@/features/reports/reportDrafts";
+import {
   checkinIdForDate,
   createReport,
   deleteReport,
   confirmReportResults,
+  listResults,
   updateReport,
   toDate,
 } from "@/services/firebase/repositories";
@@ -82,7 +97,16 @@ function ReportsPage() {
   const qc = useQueryClient();
   const { t } = useTranslation();
   const { canDirectCameraCapture } = useCapabilities();
-  const { data, isLoading, isError, refetch } = useReports(uid);
+  const {
+    data: reportsPages,
+    isLoading,
+    isError,
+    refetch,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+  } = useReportsInfinite(uid);
+  const data = reportsPages?.pages.flatMap((p) => p.items) ?? [];
   const [file, setFile] = useState<File | null>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -94,14 +118,26 @@ function ReportsPage() {
     laboratoryName: "",
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [storageWarning, setStorageWarning] = useState<string | null>(() => getLocalStorageError());
   const [progress, setProgress] = useState<number | null>(null);
   const [progressLabel, setProgressLabel] = useState<string>("");
   const [candidates, setCandidates] = useState<StructuredBiomarkerCandidate[]>([]);
   const [parsedSections, setParsedSections] = useState<string[]>([]);
   const [parsedWarnings, setParsedWarnings] = useState<string[]>([]);
   const [activeReport, setActiveReport] = useState<string | null>(null);
+  const [activeLocalFileId, setActiveLocalFileId] = useState<string>("");
+  const [isReverifying, setIsReverifying] = useState(false);
+  const [savedDrafts, setSavedDrafts] = useState<ReportReviewDraft[]>([]);
   const [busy, setBusy] = useState(false);
   const [useRemote, setUseRemote] = useState(false);
+
+  useEffect(() => {
+    if (!uid) {
+      setSavedDrafts([]);
+      return;
+    }
+    setSavedDrafts(listReportDrafts(uid));
+  }, [uid]);
 
   const upload = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -132,6 +168,13 @@ function ReportsPage() {
     let reportId = "";
     try {
       localFileId = await saveLocalDocument(uid, file);
+      const storageErr = getLocalStorageError();
+      setStorageWarning(storageErr);
+      if (storageErr) {
+        toast.warning(
+          `Local document storage warning: ${storageErr} Keep a copy of your original file.`,
+        );
+      }
       const report: MedicalReport = {
         reportTitle: meta.reportTitle,
         reportType: meta.reportType,
@@ -144,6 +187,8 @@ function ReportsPage() {
       };
       reportId = await createReport(uid, report);
       setActiveReport(reportId);
+      setActiveLocalFileId(localFileId);
+      setIsReverifying(false);
 
       // Phase 1: Document reading & character extraction
       const outcome = await runOcr(file, file.type, (p) => {
@@ -163,17 +208,34 @@ function ReportsPage() {
         t("reports.organizingResults") || "Checking extracted information & preparing review...",
       );
 
+      const combinedWarnings = [
+        ...(outcome.scannedWarning ? [outcome.scannedWarning] : []),
+        ...(docOutcome.warnings || []),
+      ];
       setCandidates(docOutcome.candidates);
       setParsedSections(docOutcome.sections || []);
-      setParsedWarnings(docOutcome.warnings || []);
+      setParsedWarnings(combinedWarnings);
+
+      saveReportDraft(uid, {
+        uid,
+        reportId,
+        reportTitle: meta.reportTitle,
+        reportType: meta.reportType,
+        reportDate: meta.reportDate,
+        laboratoryName: meta.laboratoryName || undefined,
+        localFileId,
+        candidates: docOutcome.candidates,
+        sections: docOutcome.sections || [],
+        warnings: combinedWarnings,
+        updatedAt: Date.now(),
+      });
+      setSavedDrafts(listReportDrafts(uid));
 
       await updateReport(uid, reportId, {
         ocrStatus: docOutcome.candidates.length ? "completed" : "failed",
         pageCount: outcome.pages.length,
-        possibleOmissionsAtExtraction: docOutcome.possibleOmissions,
-        extractionSource: { provider: docOutcome.provider || "local", model: docOutcome.model || "rules", version: 1 },
       });
-      await qc.invalidateQueries({ queryKey: ["reports"] });
+      await qc.invalidateQueries({ queryKey: healthQueryKeys.reports(uid) });
 
       setProgress(100);
       toast[docOutcome.candidates.length ? "success" : "warning"](
@@ -217,20 +279,133 @@ function ReportsPage() {
         confirmedResults.push(resObj);
       }
       await confirmReportResults(uid, activeReport, confirmedResults);
+      deleteReportDraft(uid, activeReport);
+      setSavedDrafts(listReportDrafts(uid));
 
-      // Synchronize across all relevant query caches
-      await qc.invalidateQueries({ queryKey: ["reports"] });
-      await qc.invalidateQueries({ queryKey: ["healthRecords", uid] });
-      await qc.invalidateQueries({ queryKey: ["analysis", uid] });
-      await qc.invalidateQueries({ queryKey: ["assessments", uid] });
+      // Synchronize across all relevant query caches (verifiedMedicalResults, reports, healthRecords, analysis, dashboard, risk, assessments)
+      await invalidateReportRelatedQueries(qc, uid);
 
       setCandidates([]);
       setFile(null);
       setActiveReport(null);
-      toast.success(t("common.success") || "Report verified and saved to your health record!");
+      setActiveLocalFileId("");
+      setIsReverifying(false);
+      toast.success(
+        isReverifying
+          ? "Verified report results updated across your health record!"
+          : t("common.success") || "Report verified and saved to your health record!",
+      );
     } catch (err) {
       console.error("Confirmation error:", err);
-      toast.error(t("common.error") || "Failed to save verified report.");
+      toast.error(
+        err instanceof Error ? err.message : t("common.error") || "Failed to save verified report.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resumeDraft = (draft: ReportReviewDraft) => {
+    setMeta({
+      reportTitle: draft.reportTitle,
+      reportType: draft.reportType,
+      reportDate: draft.reportDate,
+      laboratoryName: draft.laboratoryName || "",
+    });
+    setCandidates(draft.candidates);
+    setParsedSections(draft.sections);
+    setParsedWarnings(draft.warnings);
+    setActiveReport(draft.reportId);
+    setActiveLocalFileId(draft.localFileId);
+    setIsReverifying(false);
+  };
+
+  const rerunDraftOcr = async (draft: ReportReviewDraft) => {
+    if (!uid) return;
+    const localDoc = await getLocalDocument(uid, draft.localFileId);
+    if (!localDoc) {
+      toast.error(
+        "The original file is not on this device (uploaded elsewhere or cleared locally). You can still add or edit values manually.",
+      );
+      return;
+    }
+    setBusy(true);
+    setProgress(10);
+    setProgressLabel("Re-running on-device OCR...");
+    try {
+      const outcome = await runOcr(localDoc.blob, localDoc.mimeType, (p) => {
+        setProgress(Math.round(10 + p * 45));
+      });
+      const docOutcome = await understandMedicalReport(
+        outcome.pages,
+        {
+          reportTitle: draft.reportTitle,
+          reportType: draft.reportType,
+          reportDate: draft.reportDate,
+          laboratoryName: draft.laboratoryName || "",
+        },
+        useRemote,
+      );
+      const combinedWarnings = [
+        ...(outcome.scannedWarning ? [outcome.scannedWarning] : []),
+        ...(docOutcome.warnings || []),
+      ];
+      saveReportDraft(uid, {
+        ...draft,
+        candidates: docOutcome.candidates,
+        sections: docOutcome.sections || [],
+        warnings: combinedWarnings,
+        updatedAt: Date.now(),
+      });
+      setSavedDrafts(listReportDrafts(uid));
+      resumeDraft({
+        ...draft,
+        candidates: docOutcome.candidates,
+        sections: docOutcome.sections || [],
+        warnings: combinedWarnings,
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to re-run OCR.");
+    } finally {
+      setBusy(false);
+      setProgress(null);
+      setProgressLabel("");
+    }
+  };
+
+  const startReverification = async (r: MedicalReport) => {
+    if (!uid || !r.id) return;
+    setBusy(true);
+    try {
+      const existing = await listResults(uid, r.id);
+      const mapped: StructuredBiomarkerCandidate[] = existing.map((row) => ({
+        testName: row.testName,
+        resultValue: row.resultValue || String(row.numericValue ?? ""),
+        numericValue: row.numericValue ?? null,
+        unit: row.unit ?? "",
+        referenceLow: row.referenceLow ?? null,
+        referenceHigh: row.referenceHigh ?? null,
+        referenceText: row.referenceText ?? "",
+        flag: row.flag ?? "unknown",
+        sourcePage: row.sourcePage ?? 1,
+        userVerified: true,
+        userEdited: Boolean(row.userEdited),
+      }));
+      const dt = toDate(r.reportDate);
+      setMeta({
+        reportTitle: r.reportTitle,
+        reportType: r.reportType,
+        reportDate: dt ? checkinIdForDate(dt) : checkinIdForDate(new Date()),
+        laboratoryName: r.laboratoryName || "",
+      });
+      setCandidates(mapped);
+      setParsedSections([]);
+      setParsedWarnings([]);
+      setActiveReport(r.id);
+      setActiveLocalFileId(r.localFileId);
+      setIsReverifying(true);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to load verified results.");
     } finally {
       setBusy(false);
     }
@@ -238,10 +413,31 @@ function ReportsPage() {
 
   const removeReport = async (r: MedicalReport) => {
     if (!uid || !r.id) return;
-    await deleteReport(uid, r.id);
-    await deleteLocalDocument(uid, r.localFileId);
-    await qc.invalidateQueries({ queryKey: ["reports"] });
-    toast.success(t("common.success"));
+    setBusy(true);
+    try {
+      await deleteReport(uid, r.id);
+      deleteReportDraft(uid, r.id);
+      setSavedDrafts(listReportDrafts(uid));
+      try {
+        await deleteLocalDocument(uid, r.localFileId);
+      } catch (localErr) {
+        toast.warning(
+          localErr instanceof Error
+            ? `Cloud report deleted, but local cleanup warned: ${localErr.message}`
+            : "Cloud report deleted, but local file cleanup failed.",
+        );
+      }
+      if (activeReport === r.id) {
+        setActiveReport(null);
+        setCandidates([]);
+      }
+      await invalidateReportRelatedQueries(qc, uid);
+      toast.success(t("common.success"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("common.error"));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const openLocal = async (r: MedicalReport) => {
@@ -249,7 +445,7 @@ function ReportsPage() {
     const doc = await getLocalDocument(uid, r.localFileId);
     if (!doc) {
       toast.error(
-        "The file is no longer on this device. Documents are never uploaded, so it cannot be recovered here.",
+        "Original file is unavailable on this device (uploaded on another device or cleared locally). Your verified structured results remain accessible below.",
       );
       return;
     }
@@ -273,6 +469,59 @@ function ReportsPage() {
   return (
     <div>
       <PageHeader title={t("reports.title")} description={t("reports.subtitle")} />
+
+      {storageWarning && (
+        <div
+          role="alert"
+          aria-live="polite"
+          className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-950 dark:text-amber-100"
+        >
+          {t("reportsUi.localStorageBanner")} ({storageWarning})
+        </div>
+      )}
+
+      {savedDrafts.length > 0 && !activeReport && (
+        <div className="mb-4 space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-4">
+          <p className="text-sm font-medium">Unverified Drafts Ready to Resume</p>
+          {savedDrafts.map((draft) => (
+            <div
+              key={draft.reportId}
+              className="flex flex-wrap items-center justify-between gap-2 text-xs"
+            >
+              <span>
+                <strong>{draft.reportTitle}</strong> · {draft.candidates.length} candidate row(s)
+              </span>
+              <div className="flex gap-2">
+                <Button type="button" size="sm" onClick={() => resumeDraft(draft)}>
+                  Resume Review
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void rerunDraftOcr(draft)}
+                >
+                  <RotateCcw className="mr-1 size-3.5" /> Re-run OCR
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    if (uid) {
+                      deleteReportDraft(uid, draft.reportId);
+                      setSavedDrafts(listReportDrafts(uid));
+                    }
+                  }}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       <form onSubmit={upload} className="surface space-y-4 p-6">
         <div className="grid gap-4 sm:grid-cols-2">
@@ -463,7 +712,12 @@ function ReportsPage() {
         </div>
 
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={useRemote} disabled={busy} onChange={(e) => setUseRemote(e.target.checked)} />
+          <input
+            type="checkbox"
+            checked={useRemote}
+            disabled={busy}
+            onChange={(e) => setUseRemote(e.target.checked)}
+          />
           {t("reports.remoteExtraction")}
         </label>
 
@@ -496,6 +750,7 @@ function ReportsPage() {
 
       {activeReport && progress === null && (
         <ReportVerificationPanel
+          key={activeReport}
           candidates={candidates}
           reportTitle={meta.reportTitle || "Medical Report"}
           reportDate={meta.reportDate}
@@ -503,11 +758,32 @@ function ReportsPage() {
           sections={parsedSections}
           warnings={parsedWarnings}
           busy={busy}
+          isReverification={isReverifying}
+          onCandidatesChange={(next) => {
+            setCandidates(next);
+            if (uid && activeReport && !isReverifying) {
+              saveReportDraft(uid, {
+                uid,
+                reportId: activeReport,
+                reportTitle: meta.reportTitle || "Medical Report",
+                reportType: meta.reportType,
+                reportDate: meta.reportDate,
+                laboratoryName: meta.laboratoryName || undefined,
+                localFileId: activeLocalFileId,
+                candidates: next,
+                sections: parsedSections,
+                warnings: parsedWarnings,
+                updatedAt: Date.now(),
+              });
+              setSavedDrafts(listReportDrafts(uid));
+            }
+          }}
           onConfirmAll={handleConfirmVerifiedCandidates}
           onCancel={() => {
             setActiveReport(null);
             setCandidates([]);
             setFile(null);
+            setIsReverifying(false);
           }}
         />
       )}
@@ -538,7 +814,9 @@ function ReportsPage() {
                     </p>
                   </div>
                   {Boolean(r.possibleOmissionsAtExtraction) && (
-                    <span className="text-xs text-muted-foreground">{r.possibleOmissionsAtExtraction} possible omissions at extraction</span>
+                    <span className="text-xs text-muted-foreground">
+                      {r.possibleOmissionsAtExtraction} possible omissions at extraction
+                    </span>
                   )}
                   <Badge
                     variant={r.verificationStatus === "verified" ? "default" : "secondary"}
@@ -551,6 +829,17 @@ function ReportsPage() {
                 </div>
 
                 <div className="flex items-center justify-end gap-2 border-t pt-2 sm:border-t-0 sm:pt-0">
+                  {r.verificationStatus === "verified" && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      className="min-h-[36px] flex-1 sm:flex-none text-xs"
+                      onClick={() => void startReverification(r)}
+                    >
+                      <Edit3 className="mr-1 size-3.5" /> Edit Verified Results
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     size="sm"
@@ -562,6 +851,7 @@ function ReportsPage() {
                   <Button
                     variant="ghost"
                     size="sm"
+                    disabled={busy}
                     className="min-h-[36px] text-destructive hover:bg-destructive/10 text-xs"
                     onClick={() => void removeReport(r)}
                   >
@@ -571,6 +861,19 @@ function ReportsPage() {
               </li>
             ))}
           </ul>
+        )}
+        {hasNextPage && (
+          <div className="mt-4 flex justify-center">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isFetchingNextPage}
+              onClick={() => void fetchNextPage()}
+            >
+              {isFetchingNextPage ? "Loading..." : "Load older reports"}
+            </Button>
+          </div>
         )}
       </section>
 

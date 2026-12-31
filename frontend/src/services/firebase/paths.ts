@@ -20,3 +20,13 @@ export const messagesCol = (uid: string, sessionId: string) =>
 export const guidanceCol = (uid: string) => collection(getDb(), "users", uid, "specialistGuidance");
 export const supportCol = (uid: string) => collection(getDb(), "users", uid, "supportRequests");
 export const deviceTokensCol = (uid: string) => collection(getDb(), "users", uid, "deviceTokens");
+export const trackerDefinitionsCol = (uid: string) =>
+  collection(getDb(), "users", uid, "trackerDefinitions");
+export const trackerVersionsCol = (uid: string, trackerId: string) =>
+  collection(getDb(), "users", uid, "trackerDefinitions", trackerId, "versions");
+export const goalScheduleVersionsCol = (uid: string, goalId: string) =>
+  collection(getDb(), "users", uid, "goals", goalId, "scheduleVersions");
+export const goalPeriodLogsCol = (uid: string, goalId: string) =>
+  collection(getDb(), "users", uid, "goals", goalId, "periodLogs");
+export const backupSnapshotsCol = (uid: string) =>
+  collection(getDb(), "users", uid, "backupSnapshots");

@@ -17,6 +17,8 @@ dist-ssr
 .tanstack/**
 .nitro
 *.local
+*.local.txt
+*.local.log
 # Environment files (keep example tracked, keep real values local only)
 .env
 **/.env

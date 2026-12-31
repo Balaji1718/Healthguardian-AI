@@ -12,9 +12,14 @@ const STORE_METADATA = "folder_file_meta";
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 let idbUnavailable = false;
+let lastStorageError: string | null = null;
 
 const memoryDocuments = new Map<string, LocalDocument>();
 const memoryCache = new Map<string, { value: unknown; at: number }>();
+
+export function getLocalStorageError(): string | null {
+  return lastStorageError;
+}
 
 async function db(): Promise<IDBPDatabase | null> {
   if (typeof window === "undefined" || idbUnavailable) return null;
@@ -31,7 +36,12 @@ async function db(): Promise<IDBPDatabase | null> {
       });
       // Test connectivity
       await dbPromise;
+      lastStorageError = null;
     } catch (err) {
+      lastStorageError =
+        err instanceof Error
+          ? err.message
+          : "IndexedDB unavailable; using temporary session storage.";
       console.warn("IndexedDB unavailable, falling back to in-memory document storage:", err);
       idbUnavailable = true;
       dbPromise = null;
@@ -77,8 +87,13 @@ export async function saveLocalDocument(uid: string, file: File): Promise<string
   if (d) {
     try {
       await d.put(STORE, item);
+      lastStorageError = null;
       return id;
     } catch (err) {
+      lastStorageError =
+        err instanceof Error
+          ? err.message
+          : "IndexedDB write failed; stored only in session memory.";
       console.warn("IndexedDB put failed, caching in memory:", err);
     }
   }
@@ -126,18 +141,34 @@ export async function listLocalDocuments(uid: string): Promise<LocalDocument[]> 
 }
 
 export async function deleteLocalDocument(uid: string, id: string) {
-  memoryDocuments.delete(id);
+  if (!uid) {
+    throw new Error("FORBIDDEN_LOCAL_DOC_ACCESS: Authenticated uid is required.");
+  }
+  const memDoc = memoryDocuments.get(id);
+  if (memDoc && memDoc.uid !== uid) {
+    throw new Error("FORBIDDEN_LOCAL_DOC_ACCESS: Cannot delete another account's local document.");
+  }
+
   const d = await db();
   if (d) {
-    try {
-      await d.delete(STORE, id);
-    } catch {
-      // best-effort
+    const existing = (await d.get(STORE, id)) as LocalDocument | undefined;
+    if (existing && existing.uid !== uid) {
+      throw new Error(
+        "FORBIDDEN_LOCAL_DOC_ACCESS: Cannot delete another account's local document.",
+      );
     }
+    if (existing) {
+      await d.delete(STORE, id);
+    }
+  }
+  if (memDoc && memDoc.uid === uid) {
+    memoryDocuments.delete(id);
   }
 }
 
-export async function deleteAllLocalDocuments(uid: string) {
+export async function deleteAllLocalDocuments(
+  uid: string,
+): Promise<{ ok: boolean; error?: string }> {
   for (const [id, doc] of Array.from(memoryDocuments.entries())) {
     if (doc.uid === uid) {
       memoryDocuments.delete(id);
@@ -149,10 +180,14 @@ export async function deleteAllLocalDocuments(uid: string) {
     try {
       const docs = await listLocalDocuments(uid);
       await Promise.all(docs.map((x) => d.delete(STORE, x.id)));
-    } catch {
-      // best-effort
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Failed to delete local documents.",
+      };
     }
   }
+  return { ok: true };
 }
 
 /* ------------------------------- data cache -------------------------------- */
@@ -184,7 +219,7 @@ export async function cacheGet<T>(key: string): Promise<T | null> {
   return mem ? (mem.value as T) : null;
 }
 
-export async function cacheClear(uid: string) {
+export async function cacheClear(uid: string): Promise<{ ok: boolean; error?: string }> {
   for (const key of Array.from(memoryCache.keys())) {
     if (key.startsWith(uid)) {
       memoryCache.delete(key);
@@ -199,7 +234,11 @@ export async function cacheClear(uid: string) {
         keys.filter((k) => String(k).startsWith(uid)).map((k) => d.delete(CACHE, k)),
       );
     }
-  } catch {
-    // best-effort
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to clear local cache.",
+    };
   }
 }

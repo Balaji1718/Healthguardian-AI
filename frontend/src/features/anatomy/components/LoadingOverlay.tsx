@@ -21,9 +21,7 @@ export function LoadingOverlay({ isLoading, progress, error, onRetry }: LoadingO
         <h3 className="text-sm font-bold text-foreground">
           {t("dashboard.anatomy.modelLoadError") || "The interactive body view couldn't be loaded."}
         </h3>
-        <p className="mt-1 text-xs text-muted-foreground max-w-sm">
-          {error}
-        </p>
+        <p className="mt-1 text-xs text-muted-foreground max-w-sm">{error}</p>
         <Button
           onClick={onRetry}
           variant="outline"

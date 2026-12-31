@@ -3,8 +3,32 @@ import { ALLOWED_MIME, MAX_FILE_BYTES } from "./documents";
 
 const DB_NAME = "healthguardian-local";
 const STORE_HANDLES = "folder_handles";
-const HANDLE_KEY = "health_folder_handle";
+const LEGACY_HANDLE_KEY = "health_folder_handle";
 const STORE_METADATA = "folder_file_meta";
+
+function handleKeyForUid(uid: string): string {
+  if (!uid) throw new Error("UID_REQUIRED: Authenticated uid is required for folder access.");
+  return `folder_handle:${uid}`;
+}
+
+function metaKeyForUid(uid: string, rawName: string): string {
+  return `${uid}:${rawName}`;
+}
+
+async function purgeLegacyFolderMetadata(d: IDBPDatabase): Promise<void> {
+  try {
+    const allMetaKeys = (await d.getAllKeys(STORE_METADATA)) as IDBValidKey[];
+    const legacyKeys = allMetaKeys.filter((k) => !String(k).includes(":"));
+    if (legacyKeys.length === 0) return;
+    const tx = d.transaction(STORE_METADATA, "readwrite");
+    for (const key of legacyKeys) {
+      await tx.store.delete(key);
+    }
+    await tx.done;
+  } catch {
+    /* Ignore metadata cleanup errors */
+  }
+}
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 
@@ -69,23 +93,33 @@ export function isFileSystemAccessSupported(): boolean {
 }
 
 /**
- * Save directory handle to IndexedDB
+ * Save directory handle to IndexedDB, scoped strictly by UID
  */
-export async function saveFolderHandle(handle: FileSystemDirectoryHandle): Promise<void> {
+export async function saveFolderHandle(
+  uid: string,
+  handle: FileSystemDirectoryHandle,
+): Promise<void> {
   const d = await getDb();
-  await d.put(STORE_HANDLES, handle, HANDLE_KEY);
+  await d.put(STORE_HANDLES, handle, handleKeyForUid(uid));
+  // Remove legacy unscoped key so it cannot leak across accounts
+  await d.delete(STORE_HANDLES, LEGACY_HANDLE_KEY).catch(() => {});
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event("healthguardian:folder-updated"));
   }
 }
 
 /**
- * Retrieve stored directory handle from IndexedDB
+ * Retrieve stored directory handle from IndexedDB for this UID only
  */
-export async function getStoredFolderHandle(): Promise<FileSystemDirectoryHandle | null> {
+export async function getStoredFolderHandle(
+  uid: string,
+): Promise<FileSystemDirectoryHandle | null> {
+  if (!uid) return null;
   try {
     const d = await getDb();
-    const handle = (await d.get(STORE_HANDLES, HANDLE_KEY)) as
+    await d.delete(STORE_HANDLES, LEGACY_HANDLE_KEY).catch(() => {});
+    await purgeLegacyFolderMetadata(d);
+    const handle = (await d.get(STORE_HANDLES, handleKeyForUid(uid))) as
       FileSystemDirectoryHandle | undefined;
     return handle ?? null;
   } catch (err) {
@@ -95,18 +129,33 @@ export async function getStoredFolderHandle(): Promise<FileSystemDirectoryHandle
 }
 
 /**
- * Clear stored directory handle from IndexedDB (Disconnect)
+ * Clear stored directory handle and metadata from IndexedDB for this UID only (Disconnect)
  */
-export async function removeFolderHandle(): Promise<void> {
+export async function removeFolderHandle(uid: string): Promise<{ ok: boolean; error?: string }> {
+  if (!uid) return { ok: true };
   try {
     const d = await getDb();
-    await d.delete(STORE_HANDLES, HANDLE_KEY);
-    await d.clear(STORE_METADATA);
+    await d.delete(STORE_HANDLES, handleKeyForUid(uid));
+    await d.delete(STORE_HANDLES, LEGACY_HANDLE_KEY).catch(() => {});
+    const allMeta = (await d.getAllKeys(STORE_METADATA)) as IDBValidKey[];
+    const prefix = `${uid}:`;
+    const tx = d.transaction(STORE_METADATA, "readwrite");
+    for (const key of allMeta) {
+      if (String(key).startsWith(prefix) || !String(key).includes(":")) {
+        await tx.store.delete(key);
+      }
+    }
+    await tx.done;
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event("healthguardian:folder-updated"));
     }
+    return { ok: true };
   } catch (err) {
     console.warn("Could not remove folder handle:", err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not remove folder handle.",
+    };
   }
 }
 
@@ -192,19 +241,27 @@ export async function getDirectoryEntries(
  * Always reads from the live directory handle, not cached snapshots.
  */
 export async function scanFolderFiles(
+  uid: string,
   handle: FileSystemDirectoryHandle,
 ): Promise<{ files: ConnectedFileEntry[]; newCount: number; removedCount: number }> {
+  if (!uid) return { files: [], newCount: 0, removedCount: 0 };
   const d = await getDb();
   const knownMeta = new Map<string, { size: number; lastModified: number }>();
+  const prefix = `${uid}:`;
 
   try {
     const allMeta = (await d.getAll(STORE_METADATA)) as Array<{
       name: string;
+      rawName?: string;
+      uid?: string;
       size: number;
       lastModified: number;
     }>;
     for (const item of allMeta) {
-      knownMeta.set(item.name, { size: item.size, lastModified: item.lastModified });
+      if (item.uid === uid || String(item.name).startsWith(prefix)) {
+        const raw = item.rawName || String(item.name).slice(prefix.length);
+        knownMeta.set(raw, { size: item.size, lastModified: item.lastModified });
+      }
     }
   } catch {
     // Ignore metadata load errors
@@ -284,7 +341,7 @@ export async function scanFolderFiles(
     for (const knownName of knownMeta.keys()) {
       if (!currentFilenames.has(knownName)) {
         removedCount++;
-        await tx.store.delete(knownName);
+        await tx.store.delete(metaKeyForUid(uid, knownName));
       }
     }
     await tx.done;
@@ -318,13 +375,19 @@ export async function scanFolderFiles(
 /**
  * Mark current scanned files as acknowledged in metadata store
  */
-export async function acknowledgeFolderFiles(files: ConnectedFileEntry[]): Promise<void> {
+export async function acknowledgeFolderFiles(
+  uid: string,
+  files: ConnectedFileEntry[],
+): Promise<void> {
+  if (!uid) return;
   const d = await getDb();
   const tx = d.transaction(STORE_METADATA, "readwrite");
   for (const f of files) {
     if (f.isSupported) {
       await tx.store.put({
-        name: f.name,
+        name: metaKeyForUid(uid, f.name),
+        rawName: f.name,
+        uid,
         size: f.size,
         lastModified: f.lastModified,
         lastSeenAt: Date.now(),
@@ -613,7 +676,11 @@ export function extractDocumentCheckinData(
 
   if (glucoseMatch && glucoseMatch[1]) {
     res.data.bloodGlucose = Number(glucoseMatch[1]);
-    res.data.bloodGlucoseUnit = glucoseMatch[2] ? (glucoseMatch[2].toLowerCase() === "mmol/l" ? "mmol/L" : "mg/dL") : undefined;
+    res.data.bloodGlucoseUnit = glucoseMatch[2]
+      ? glucoseMatch[2].toLowerCase() === "mmol/l"
+        ? "mmol/L"
+        : "mg/dL"
+      : undefined;
     res.fieldConfidence["bloodGlucose"] = "high";
     res.extractedCount++;
   } else if (ocrTypoMatch && ocrTypoMatch[1] && /[oO]/.test(ocrTypoMatch[1])) {
@@ -621,7 +688,11 @@ export function extractDocumentCheckinData(
     const corrected = Number(ocrTypoMatch[1].replace(/o/gi, "0"));
     if (!Number.isNaN(corrected) && corrected > 30 && corrected < 600) {
       res.data.bloodGlucose = corrected;
-      res.data.bloodGlucoseUnit = ocrTypoMatch[2] ? (ocrTypoMatch[2].toLowerCase() === "mmol/l" ? "mmol/L" : "mg/dL") : undefined;
+      res.data.bloodGlucoseUnit = ocrTypoMatch[2]
+        ? ocrTypoMatch[2].toLowerCase() === "mmol/l"
+          ? "mmol/L"
+          : "mg/dL"
+        : undefined;
       res.fieldConfidence["bloodGlucose"] = "medium";
       res.isAmbiguous = true;
       res.ambiguityReasons.push(

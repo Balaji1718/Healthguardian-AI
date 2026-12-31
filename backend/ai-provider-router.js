@@ -1,11 +1,14 @@
 import dotenv from "dotenv";
 import path from "node:path";
 import { budgetFor } from "./ai-capacity.js";
+import { getQualifiedProviderAllowlist } from "./consent-guard.js";
 import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-dotenv.config({ path: path.resolve(__dirname, ".env") });
+if (process.env.NODE_ENV !== "test") {
+  dotenv.config({ path: path.resolve(__dirname, ".env") });
+}
 
 /**
  * Phase 8 Multi-Provider Quota-Aware AI Router for HealthGuardian AI.
@@ -296,6 +299,18 @@ function parseResponseBody(provider, data) {
  * Execute a request to a single provider with timeout, retry, and cooldown tracking.
  */
 export async function callProvider(provider, request) {
+  const effectiveAllowlist =
+    request?._mockRouterTest === true && Array.isArray(request?._mockAllowlist)
+      ? request._mockAllowlist.map((p) => String(p).toLowerCase())
+      : getQualifiedProviderAllowlist();
+  if (!effectiveAllowlist.includes(String(provider?.id || "").toLowerCase())) {
+    return {
+      ok: false,
+      error: "Provider not qualified under OAD-004.",
+      status: 503,
+      retryable: false,
+    };
+  }
   const config = getProviderConfig(provider);
   const state = getProviderState(provider.id);
   state.requestCount += 1;
@@ -501,9 +516,38 @@ export async function routeCompletion(request) {
   const unavailableDomains = new Set();
   let lastError = "No AI provider available.";
 
-  // Sort configured providers by priority
-  const sortedProviders = request.task ? taskProviders(request.task)
-    : [...PROVIDER_REGISTRY].sort((a, b) => a.priority - b.priority);
+  // Fail closed when authoritative OAD-004 allowlist is empty
+  const effectiveAllowlist =
+    request?._mockRouterTest === true && Array.isArray(request?._mockAllowlist)
+      ? request._mockAllowlist
+      : getQualifiedProviderAllowlist();
+  if (!Array.isArray(effectiveAllowlist) || effectiveAllowlist.length === 0) {
+    return {
+      ok: false,
+      content: null,
+      provider: null,
+      model: null,
+      attempted,
+      fallback: true,
+      error: "No qualified external AI provider is enabled.",
+    };
+  }
+  const allowlist = new Set(effectiveAllowlist.map((p) => String(p).toLowerCase()));
+  const sortedProviders = (
+    request.task ? taskProviders(request.task) : [...PROVIDER_REGISTRY].sort((a, b) => a.priority - b.priority)
+  ).filter((p) => allowlist.has(p.id));
+
+  if (sortedProviders.length === 0) {
+    return {
+      ok: false,
+      content: null,
+      provider: null,
+      model: null,
+      attempted,
+      fallback: true,
+      error: "No qualified external AI provider is enabled.",
+    };
+  }
   const deadline = request.task ? startedAt + (request.task === "report" ? 45_000 : 25_000) : Infinity;
 
   for (const provider of sortedProviders) {
@@ -626,6 +670,15 @@ export function getProviderHealth() {
  * Diagnostic test for a specific provider using a minimal harmless ping.
  */
 export async function testProvider(providerId) {
+  const allowlist = getQualifiedProviderAllowlist();
+  if (!allowlist.includes(String(providerId).toLowerCase())) {
+    return {
+      provider: providerId,
+      status: "DISABLED",
+      validResponse: false,
+      error: "Provider not qualified under OAD-004.",
+    };
+  }
   const provider = PROVIDER_REGISTRY.find((p) => p.id === providerId);
   if (!provider) throw new Error(`Unknown provider: ${providerId}`);
 

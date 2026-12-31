@@ -32,6 +32,12 @@ import { MEDICAL_DISCLAIMER } from "@/core/constants/health";
 import { LanguageSelector } from "@/features/i18n/LanguageSelector";
 import { useTranslation } from "@/locales/i18n";
 import { AppLoadingScreen } from "@/components/common/AppLoadingScreen";
+import {
+  clearPendingDeviceMode,
+  getDeviceMode,
+  setDeviceMode,
+  type DeviceMode,
+} from "@/services/localStorage/deviceMode";
 
 const searchSchema = z.object({ mode: z.enum(["login", "register", "forgot"]).optional() });
 
@@ -85,6 +91,7 @@ function AuthPage() {
   const [resetSessionToken, setResetSessionToken] = useState<string | null>(null);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [attemptsRemaining, setAttemptsRemaining] = useState<number | null>(null);
+  const [deviceMode, setSelectedDeviceMode] = useState<DeviceMode>(() => getDeviceMode());
 
   useEffect(() => {
     if (mode) setAuthMode(mode);
@@ -114,6 +121,7 @@ function AuthPage() {
   }
 
   const changeMode = (next: "login" | "register" | "forgot") => {
+    clearPendingDeviceMode();
     setAuthMode(next);
     setForgotStep("email");
     setOtpCode("");
@@ -145,10 +153,10 @@ function AuthPage() {
     setBusy(true);
     try {
       if (isRegister) {
-        await register(form.email, form.password, form.displayName);
+        await register(form.email, form.password, form.displayName, deviceMode);
         toast.success(t("auth.signUpSuccess"));
       } else {
-        await login(form.email, form.password);
+        await login(form.email, form.password, deviceMode);
         toast.success(t("auth.signInSuccess"));
       }
       await navigate({ to: "/app/dashboard", replace: true });
@@ -479,10 +487,20 @@ function AuthPage() {
                       value={form.displayName}
                       autoComplete="name"
                       placeholder="Alex Morgan"
+                      aria-invalid={Boolean(errors["displayName"])}
+                      aria-describedby={
+                        errors["displayName"] ? "auth-displayName-error" : undefined
+                      }
                       onChange={(e) => setForm({ ...form, displayName: e.target.value })}
                     />
                     {errors["displayName"] && (
-                      <p className="text-xs text-destructive">{errors["displayName"]}</p>
+                      <p
+                        id="auth-displayName-error"
+                        role="alert"
+                        className="text-xs text-destructive"
+                      >
+                        {errors["displayName"]}
+                      </p>
                     )}
                   </div>
                 )}
@@ -495,9 +513,15 @@ function AuthPage() {
                     autoComplete="email"
                     placeholder="name@example.com"
                     value={form.email}
+                    aria-invalid={Boolean(errors["email"])}
+                    aria-describedby={errors["email"] ? "auth-email-error" : undefined}
                     onChange={(e) => setForm({ ...form, email: e.target.value })}
                   />
-                  {errors["email"] && <p className="text-xs text-destructive">{errors["email"]}</p>}
+                  {errors["email"] && (
+                    <p id="auth-email-error" role="alert" className="text-xs text-destructive">
+                      {errors["email"]}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -519,6 +543,8 @@ function AuthPage() {
                       type={showPassword ? "text" : "password"}
                       autoComplete={authMode === "register" ? "new-password" : "current-password"}
                       value={form.password}
+                      aria-invalid={Boolean(errors["password"])}
+                      aria-describedby={errors["password"] ? "auth-password-error" : undefined}
                       onChange={(e) => setForm({ ...form, password: e.target.value })}
                       className="pr-10"
                     />
@@ -532,8 +558,51 @@ function AuthPage() {
                     </button>
                   </div>
                   {errors["password"] && (
-                    <p className="text-xs text-destructive">{errors["password"]}</p>
+                    <p id="auth-password-error" role="alert" className="text-xs text-destructive">
+                      {errors["password"]}
+                    </p>
                   )}
+                </div>
+
+                <div className="space-y-1.5 rounded-lg border bg-muted/40 p-3">
+                  <Label className="text-xs font-medium">{t("deviceMode.label")}</Label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={deviceMode === "shared"}
+                      onClick={() => {
+                        setSelectedDeviceMode("shared");
+                        setDeviceMode("shared");
+                      }}
+                      className={`min-h-11 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        deviceMode === "shared"
+                          ? "border-primary bg-primary/10 font-medium text-foreground"
+                          : "border-border text-muted-foreground hover:bg-muted"
+                      }`}
+                    >
+                      {t("deviceMode.sharedTitle")}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={deviceMode === "trusted"}
+                      onClick={() => {
+                        setSelectedDeviceMode("trusted");
+                        setDeviceMode("trusted");
+                      }}
+                      className={`min-h-11 rounded-md border px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        deviceMode === "trusted"
+                          ? "border-primary bg-primary/10 font-medium text-foreground"
+                          : "border-border text-muted-foreground hover:bg-muted"
+                      }`}
+                    >
+                      {t("deviceMode.trustedTitle")}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {deviceMode === "shared"
+                      ? t("deviceMode.sharedHint")
+                      : t("deviceMode.trustedHint")}
+                  </p>
                 </div>
 
                 <Button type="submit" className="w-full" disabled={busy}>

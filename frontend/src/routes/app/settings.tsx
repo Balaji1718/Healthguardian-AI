@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Download, KeyRound, Loader2, LogOut, Mail, Trash2 } from "lucide-react";
+import { KeyRound, Loader2, LogOut, Mail, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/AppShell";
 import { Disclaimer } from "@/components/common/States";
@@ -14,18 +14,20 @@ import { useHealthProfile, useProfile } from "@/features/health/queries";
 import { healthProfileSchema, profileSchema, toList } from "@/core/validation/schemas";
 import {
   deleteAllHealthData,
-  listCheckins,
-  listGoals,
-  listReports,
   saveHealthProfile,
   saveProfile,
 } from "@/services/firebase/repositories";
-import { deleteAllLocalDocuments } from "@/services/localStorage/documents";
+import { cacheClear, deleteAllLocalDocuments } from "@/services/localStorage/documents";
+import { removeFolderHandle } from "@/services/localStorage/folderAccess";
+import { getSyncQueue } from "@/features/checkin/pending";
+import { browserLocalPersistence, browserSessionPersistence, setPersistence } from "firebase/auth";
 import { deleteAccount, getFirebaseAuth, logout, resetPassword } from "@/services/firebase/auth";
 import { ThemeToggle } from "@/features/theme/ThemeToggle";
 import { LanguageSelector } from "@/features/i18n/LanguageSelector";
+import { TrackerManager } from "@/features/trackers/TrackerManager";
+import { BackupRestorePanel } from "@/features/backup/BackupRestorePanel";
 import { useTranslation } from "@/locales/i18n";
-import { useCapabilities } from "@/core/capabilities";
+import { getDeviceMode, setDeviceMode, type DeviceMode } from "@/services/localStorage/deviceMode";
 
 export const Route = createFileRoute("/app/settings")({
   component: SettingsPage,
@@ -50,7 +52,6 @@ function SettingsPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { t } = useTranslation();
-  const { canWebShare, isTouchDevice } = useCapabilities();
   const profile = useProfile(uid);
   const health = useHealthProfile(uid);
   const [p, setP] = useState({
@@ -72,6 +73,34 @@ function SettingsPage() {
   const [busy, setBusy] = useState(false);
   const [password, setPassword] = useState("");
   const [sendingReset, setSendingReset] = useState(false);
+  const [deviceMode, setCurrentDeviceMode] = useState<DeviceMode>(() =>
+    getDeviceMode(uid ?? undefined),
+  );
+  const [savingDeviceMode, setSavingDeviceMode] = useState(false);
+
+  const handleChangeDeviceMode = async (nextMode: DeviceMode) => {
+    setSavingDeviceMode(true);
+    try {
+      if (uid) {
+        await saveProfile(uid, { trustedDeviceDefault: nextMode === "trusted" });
+      }
+      await setPersistence(
+        getFirebaseAuth(),
+        nextMode === "trusted" ? browserLocalPersistence : browserSessionPersistence,
+      ).catch(() => {});
+      setDeviceMode(nextMode, uid ?? undefined);
+      setCurrentDeviceMode(nextMode);
+      toast.success(
+        nextMode === "trusted"
+          ? t("deviceMode.trustedEnabledToast")
+          : t("deviceMode.sharedEnabledToast"),
+      );
+    } catch {
+      toast.error(t("deviceMode.saveErrorToast"));
+    } finally {
+      setSavingDeviceMode(false);
+    }
+  };
 
   const currentUserEmail = getFirebaseAuth().currentUser?.email ?? "";
 
@@ -155,63 +184,6 @@ function SettingsPage() {
     }
   };
 
-  const exportData = async () => {
-    if (!uid) return;
-    const [checkins, reports, goals] = await Promise.all([
-      listCheckins(uid, 500),
-      listReports(uid),
-      listGoals(uid),
-    ]);
-    const blob = new Blob(
-      [
-        JSON.stringify(
-          {
-            exportedAt: new Date().toISOString(),
-            profile: profile.data,
-            healthProfile: health.data,
-            checkins,
-            reports: reports.map((r) => ({ ...r, fileRef: undefined })),
-            goals,
-          },
-          null,
-          2,
-        ),
-      ],
-      { type: "application/json" },
-    );
-    const fileName = `healthguardian-export-${new Date().toISOString().slice(0, 10)}.json`;
-    const file = new File([blob], fileName, { type: "application/json" });
-
-    if (
-      canWebShare &&
-      isTouchDevice &&
-      typeof navigator !== "undefined" &&
-      typeof navigator.canShare === "function" &&
-      navigator.canShare({ files: [file] })
-    ) {
-      try {
-        await navigator.share({
-          title: "HealthGuardian Data Export",
-          text: "HealthGuardian health records export",
-          files: [file],
-        });
-        toast.success(t("common.success"));
-        return;
-      } catch (err: unknown) {
-        if ((err as { name?: string })?.name === "AbortError") return;
-      }
-    }
-
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
-  };
-
   const wipe = async () => {
     if (!uid) return;
     if (
@@ -223,11 +195,39 @@ function SettingsPage() {
       return;
     try {
       await deleteAllHealthData(uid);
-      await deleteAllLocalDocuments(uid);
+      const localResults = await Promise.allSettled([
+        deleteAllLocalDocuments(uid),
+        cacheClear(uid),
+        removeFolderHandle(uid),
+      ]);
+      const ops = await getSyncQueue()
+        .listForUser(uid)
+        .catch(() => []);
+      for (const op of ops) {
+        await getSyncQueue()
+          .remove(uid, op.operationId)
+          .catch(() => {});
+      }
       await qc.invalidateQueries();
-      toast.success(t("common.success"));
-    } catch {
-      toast.error(t("common.error"));
+      if (
+        localResults.some(
+          (r) => r.status === "rejected" || (r.status === "fulfilled" && r.value?.ok === false),
+        )
+      ) {
+        toast.warning(
+          "Server health records were deleted, but some local browser cache or document cleanup could not complete.",
+        );
+      } else {
+        toast.success(
+          "Server health records and this device's local documents were deleted. Previously exported JSON files or copies on other devices remain outside app control.",
+        );
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Health data wipe did not complete. Retry to resume from where it stopped.",
+      );
     }
   };
 
@@ -249,14 +249,21 @@ function SettingsPage() {
       return;
     }
     try {
-      await deleteAllHealthData(uid);
-      await deleteAllLocalDocuments(uid);
-      await deleteAccount(password);
-      await navigate({ to: "/", replace: true });
-    } catch {
+      // WP-02 (GAP-001B): Reauthenticate FIRST inside deleteAccount before any server/local deletion.
+      await deleteAccount(password, {
+        onReset: () => {
+          qc.clear();
+          if (typeof window !== "undefined" && window.location?.replace) {
+            window.location.replace("/");
+          }
+        },
+      });
+    } catch (err) {
       toast.error(
-        t("settings.deleteAccountError") ||
-          "Could not delete the account. Check your password and try again.",
+        err instanceof Error && err.message.includes("ACCOUNT_DELETE_INCOMPLETE")
+          ? err.message
+          : t("settings.deleteAccountError") ||
+              "Could not delete the account. Check your password and try again.",
       );
     }
   };
@@ -345,8 +352,37 @@ function SettingsPage() {
         </div>
       </section>
 
+      <div className="mt-4">
+        <TrackerManager uid={uid} />
+      </div>
+
       <section className="surface mt-4 space-y-3 p-6">
         <LanguageSelector variant="settings" />
+      </section>
+
+      <section className="surface mt-4 space-y-3 p-6">
+        <h2 className="font-medium">{t("deviceMode.settingsTitle")}</h2>
+        <p className="text-sm text-muted-foreground">{t("deviceMode.settingsDesc")}</p>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button
+            type="button"
+            disabled={savingDeviceMode}
+            aria-pressed={deviceMode === "shared"}
+            variant={deviceMode === "shared" ? "default" : "outline"}
+            onClick={() => void handleChangeDeviceMode("shared")}
+          >
+            {t("deviceMode.sharedTitle")}
+          </Button>
+          <Button
+            type="button"
+            disabled={savingDeviceMode}
+            aria-pressed={deviceMode === "trusted"}
+            variant={deviceMode === "trusted" ? "default" : "outline"}
+            onClick={() => void handleChangeDeviceMode("trusted")}
+          >
+            {t("deviceMode.trustedTitle")}
+          </Button>
+        </div>
       </section>
 
       <section className="surface mt-4 space-y-3 p-6">
@@ -398,12 +434,10 @@ function SettingsPage() {
         </div>
       </section>
 
-      <section className="surface mt-4 space-y-3 p-6">
+      <section className="surface mt-4 space-y-4 p-6">
         <h2 className="font-medium">{t("common.yourData")}</h2>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => void exportData()}>
-            <Download className="mr-2 size-4" /> {t("common.exportEverything")}
-          </Button>
+        <BackupRestorePanel uid={uid} />
+        <div className="flex flex-wrap gap-2 border-t pt-4">
           <Button variant="outline" onClick={() => void wipe()}>
             <Trash2 className="mr-2 size-4" /> {t("common.deleteAllHealthData")}
           </Button>

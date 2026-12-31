@@ -235,7 +235,6 @@ export function useSpeechRecognition(): UseSpeechRecognitionReturn {
 
   const shouldKeepListeningRef = useRef(false);
   const baseTranscriptRef = useRef("");
-  const isListeningRef = shouldKeepListeningRef;
 
   const updateLanguageFromText = useCallback(
     (rawText: string) => {
@@ -259,7 +258,7 @@ export function useSpeechRecognition(): UseSpeechRecognitionReturn {
     );
 
   const stopListening = useCallback(() => {
-    isListeningRef.current = false;
+    shouldKeepListeningRef.current = false;
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -272,7 +271,7 @@ export function useSpeechRecognition(): UseSpeechRecognitionReturn {
   }, []);
 
   const reset = useCallback(() => {
-    isListeningRef.current = false;
+    shouldKeepListeningRef.current = false;
     stopListening();
     setTranscript("");
     setInterimTranscript("");
@@ -312,7 +311,7 @@ export function useSpeechRecognition(): UseSpeechRecognitionReturn {
       instance.lang = language;
 
       instance.onstart = () => {
-        isListeningRef.current = true;
+        shouldKeepListeningRef.current = true;
         setIsListening(true);
         setError(null);
       };
@@ -348,12 +347,12 @@ export function useSpeechRecognition(): UseSpeechRecognitionReturn {
       instance.onerror = (event: { error: string; message?: string }) => {
         if (event.error === "no-speech") {
           // No-speech event is common in pauses; if user is still recording, keep going without throwing fatal error
-          if (isListeningRef.current) {
+          if (shouldKeepListeningRef.current) {
             return;
           }
           setError("No speech was detected. Please try again or type naturally.");
         } else if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-          isListeningRef.current = false;
+          shouldKeepListeningRef.current = false;
           setError(
             "Microphone permission was denied. Please allow microphone access or type naturally.",
           );
@@ -363,7 +362,7 @@ export function useSpeechRecognition(): UseSpeechRecognitionReturn {
             networkErrorRetryCountRef.current += 1;
             retryTimeoutRef.current = window.setTimeout(
               () => {
-                if (isListeningRef.current) {
+                if (shouldKeepListeningRef.current) {
                   try {
                     instance.start();
                   } catch {
@@ -375,13 +374,13 @@ export function useSpeechRecognition(): UseSpeechRecognitionReturn {
             );
             return;
           } else {
-            isListeningRef.current = false;
+            shouldKeepListeningRef.current = false;
             setError(
               "Speech recognition service is unavailable. You can type naturally or use Quick Check-in.",
             );
           }
         } else {
-          isListeningRef.current = false;
+          shouldKeepListeningRef.current = false;
           setError(`Voice input error: ${event.error}. You can type naturally instead.`);
         }
         setIsListening(false);
@@ -389,7 +388,7 @@ export function useSpeechRecognition(): UseSpeechRecognitionReturn {
 
       instance.onend = () => {
         // Continuous extended recording: if listening is still requested, automatically restart recognition!
-        if (isListeningRef.current) {
+        if (shouldKeepListeningRef.current) {
           try {
             instance.start();
             return;
@@ -402,10 +401,10 @@ export function useSpeechRecognition(): UseSpeechRecognitionReturn {
       };
 
       recognitionRef.current = instance;
-      isListeningRef.current = true;
+      shouldKeepListeningRef.current = true;
       instance.start();
     } catch {
-      isListeningRef.current = false;
+      shouldKeepListeningRef.current = false;
       setError(
         "Could not start speech recognition. Please check microphone permissions or type naturally.",
       );

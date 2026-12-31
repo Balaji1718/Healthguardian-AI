@@ -27,6 +27,8 @@ export interface ReportVerificationPanelProps {
   sections?: string[] | undefined;
   warnings?: string[] | undefined;
   busy: boolean;
+  isReverification?: boolean | undefined;
+  onCandidatesChange?: ((candidates: StructuredBiomarkerCandidate[]) => void) | undefined;
   onConfirmAll: (confirmed: StructuredBiomarkerCandidate[]) => Promise<void>;
   onCancel: () => void;
 }
@@ -39,11 +41,20 @@ export function ReportVerificationPanel({
   sections = [],
   warnings = [],
   busy,
+  isReverification = false,
+  onCandidatesChange,
   onConfirmAll,
   onCancel,
 }: ReportVerificationPanelProps) {
   const { t } = useTranslation();
   const [candidates, setCandidates] = useState<StructuredBiomarkerCandidate[]>(initialCandidates);
+  const updateCandidates = (
+    updater: (prev: StructuredBiomarkerCandidate[]) => StructuredBiomarkerCandidate[],
+  ) => {
+    const next = updater(candidates);
+    setCandidates(next);
+    onCandidatesChange?.(next);
+  };
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState<StructuredBiomarkerCandidate | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
@@ -158,7 +169,7 @@ export function ReportVerificationPanel({
       ? `Needs verification in: ${remainingAmbiguousFields.map((f) => formatFieldLabel(f)).join(", ")}`
       : "";
 
-    setCandidates((prev) =>
+    updateCandidates((prev) =>
       prev.map((c, i) =>
         i === editingIndex
           ? {
@@ -185,7 +196,7 @@ export function ReportVerificationPanel({
 
   // Delete row
   const removeRow = (index: number) => {
-    setCandidates((prev) => prev.filter((_, i) => i !== index));
+    updateCandidates((prev) => prev.filter((_, i) => i !== index));
     if (editingIndex === index) {
       setEditingIndex(null);
       setEditDraft(null);
@@ -216,7 +227,7 @@ export function ReportVerificationPanel({
       ambiguousFields: [],
     };
 
-    setCandidates((prev) => [...prev, row]);
+    updateCandidates((prev) => [...prev, row]);
     setNewRow({
       testName: "",
       resultValue: "",
@@ -506,10 +517,18 @@ export function ReportVerificationPanel({
                   {/* Ambiguity notice */}
                   {c.isAmbiguous && (
                     <label className="flex items-center gap-2 text-xs">
-                      <input type="checkbox" checked={c.userVerified} onChange={(e) => {
-                        const checked = e.target.checked;
-                        setCandidates((rows) => rows.map((row, i) => i === globalIdx ? { ...row, userVerified: checked } : row));
-                      }} />
+                      <input
+                        type="checkbox"
+                        checked={c.userVerified}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          updateCandidates((rows) =>
+                            rows.map((row, i) =>
+                              i === globalIdx ? { ...row, userVerified: checked } : row,
+                            ),
+                          );
+                        }}
+                      />
                       I checked the uncertain fields against the original report.
                     </label>
                   )}
@@ -675,17 +694,23 @@ export function ReportVerificationPanel({
           disabled={busy}
           className="w-full sm:w-auto h-10 text-xs text-muted-foreground"
         >
-          Cancel & Retain Original Document
+          {isReverification ? "Cancel Editing" : "Cancel & Retain Original Document"}
         </Button>
 
         <Button
           type="button"
           onClick={() => void onConfirmAll(candidates)}
-          disabled={busy || candidates.length === 0 || candidates.some((c) => c.isAmbiguous && !c.userVerified)}
+          disabled={
+            busy ||
+            candidates.length === 0 ||
+            candidates.some((c) => c.isAmbiguous && !c.userVerified)
+          }
           className="w-full sm:w-auto h-10 text-xs font-semibold gap-2 shadow-sm"
         >
           <CheckCircle2 className="size-4" />
-          Confirm and Save Verified Health Data ({candidates.length})
+          {isReverification
+            ? `Save Re-Verified Health Data (${candidates.length})`
+            : `Confirm and Save Verified Health Data (${candidates.length})`}
         </Button>
       </div>
     </div>

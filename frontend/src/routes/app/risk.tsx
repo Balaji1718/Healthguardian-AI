@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useUid } from "@/features/auth/useAuth";
-import { useAnalysis, useAssessments } from "@/features/health/queries";
+import { healthQueryKeys, useAnalysis, useAssessments } from "@/features/health/queries";
 import {
   buildAssessments,
   suggestSpecialty,
@@ -25,7 +25,7 @@ import {
 } from "@/features/healthRisk/engine";
 import { buildHealthContext } from "@/core/adaptive/context";
 import { createGuidance, saveAssessment, toDate } from "@/services/firebase/repositories";
-import { ENABLE_ADAPTIVE_V2 } from "@/core/constants/health";
+import { CLINICAL_REVIEW_APPROVED, ENABLE_ADAPTIVE_V2 } from "@/core/constants/health";
 import { ContextualHelp } from "@/features/guide/ContextualHelp";
 import { formatFactorTitle, formatPatternDetail } from "@/locales/formatters";
 import { useTranslation } from "@/locales/i18n";
@@ -85,8 +85,8 @@ function RiskPage() {
           userAcknowledged: false,
         });
       }
-      await qc.invalidateQueries({ queryKey: ["assessments"] });
-      await qc.invalidateQueries({ queryKey: ["guidance"] });
+      await qc.invalidateQueries({ queryKey: healthQueryKeys.assessments(uid) });
+      await qc.invalidateQueries({ queryKey: healthQueryKeys.guidance(uid) });
       toast.success(t("risk.savedSuccess"));
     } catch {
       toast.error(t("risk.saveError"));
@@ -121,16 +121,30 @@ function RiskPage() {
         title={t("risk.title")}
         description={t("risk.subtitle")}
         action={
-          <Button onClick={() => void runAndSave()} disabled={saving || patterns.length === 0}>
-            {saving ? (
-              <Loader2 className="mr-2 size-4 animate-spin" />
-            ) : (
-              <RefreshCw className="mr-2 size-4" />
-            )}{" "}
-            {t("risk.saveAnalysis")}
-          </Button>
+          CLINICAL_REVIEW_APPROVED ? (
+            <Button onClick={() => void runAndSave()} disabled={saving || patterns.length === 0}>
+              {saving ? (
+                <Loader2 className="mr-2 size-4 animate-spin" />
+              ) : (
+                <RefreshCw className="mr-2 size-4" />
+              )}{" "}
+              {t("risk.saveAnalysis")}
+            </Button>
+          ) : undefined
         }
       />
+
+      {!CLINICAL_REVIEW_APPROVED && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mb-6 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-900 dark:text-amber-200"
+        >
+          Clinical risk scoring, pattern interpretation, and specialty suggestions are disabled
+          pending qualified medical review (OAD-005). Personal baseline tracking remains active
+          below.
+        </div>
+      )}
 
       {ENABLE_ADAPTIVE_V2 && (
         <section className="mb-8">

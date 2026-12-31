@@ -1,0 +1,63 @@
+# Dependencies (reinstalled on Vercel)
+node_modules
+**/node_modules
+
+# Local secrets & environment files
+.env
+**/.env
+.env.*
+**/.env.*
+render-env-values.local.txt
+*.local
+*.local.txt
+*.local.log
+*service-account*.json
+**/*service-account*.json
+*credentials*.json
+**/*credentials*.json
+.dev.vars
+
+# Build outputs & caches
+dist
+**/dist
+dist-ssr
+.output
+.vinxi
+.tanstack
+.nitro
+.wrangler
+
+# Logs & local diagnostics
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+backend/server-test.out
+backend/server-test.err
+test-backend-results.json
+
+# Large non-runtime folders (not needed for Vercel build or serverless API)
+3d-output
+3d-validation-viewer
+docs
+
+# Tests & local tooling scripts (keep frontend/scripts/prepare-dist.js)
+backend/test-*.js
+backend/debug-engine.js
+debug-engine.js
+frontend/tests
+scripts/tests
+scripts/ci-emulator-launch.mjs
+scripts/run-emulator-tests.mjs
+scripts/run_all_backend_tests.js
+scripts/synthetic-fixtures.mjs
+scripts/test-all-api-endpoints.js
+scripts/test-env-guard.mjs
+
+# Git & editor metadata
+.git
+.vscode
+.idea
+.DS_Store

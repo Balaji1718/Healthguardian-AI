@@ -1,5 +1,5 @@
 import { glucoseMgDl } from "@/core/glucose";
-import { ALGORITHM_VERSION, THRESHOLDS } from "@/core/constants/health";
+import { ALGORITHM_VERSION, CLINICAL_REVIEW_APPROVED, THRESHOLDS } from "@/core/constants/health";
 import type { DailyCheckin, MedicalResult, RiskAssessment } from "@/models";
 import { toDate } from "@/services/firebase/repositories";
 import { ADAPTIVE_CONFIG } from "@/core/adaptive/config";
@@ -74,7 +74,7 @@ export function calculatePersonalBaseline(
   const minReq = minReqs[metric] ?? 5;
   const ordered = asc(checkins);
   const values = ordered
-    .map((c) => metric === "bloodGlucose" ? glucoseMgDl(c) : c[metric])
+    .map((c) => (metric === "bloodGlucose" ? glucoseMgDl(c) : c[metric]))
     .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
 
   const missingRatio = ordered.length ? 1 - values.length / ordered.length : 1;
@@ -168,6 +168,9 @@ export function detectPatterns(
   checkins: DailyCheckin[],
   verifiedResults: MedicalResult[] = [],
 ): DetectedPattern[] {
+  if (!CLINICAL_REVIEW_APPROVED) {
+    return [];
+  }
   const patterns: DetectedPattern[] = [];
   const t = THRESHOLDS;
 
@@ -446,14 +449,34 @@ export function calculateHealthScore(
   checkins: DailyCheckin[],
   patterns: DetectedPattern[],
 ): HealthScore {
-  const contributions: Array<{ label: string; delta: number }> = [];
-  let score = 100;
-
-  if (checkins.length === 0) {
+  if (!CLINICAL_REVIEW_APPROVED) {
     return {
       score: 0,
       band: "needs_attention",
-      contributions: [{ label: "No check-ins recorded yet", delta: 0 }],
+      contributions: [
+        {
+          label: "Clinical health score disabled pending qualified medical review (OAD-005).",
+          delta: 0,
+        },
+      ],
+    };
+  }
+  const contributions: Array<{ label: string; delta: number }> = [];
+  let score = 100;
+
+  if (checkins.length < THRESHOLDS.checkin.minCheckinsForTrend) {
+    return {
+      score: 0,
+      band: "needs_attention",
+      contributions: [
+        {
+          label:
+            checkins.length === 0
+              ? "No check-ins recorded yet"
+              : "Insufficient data: log at least 3 check-ins for trend scoring.",
+          delta: 0,
+        },
+      ],
     };
   }
 
@@ -485,6 +508,9 @@ export function buildAssessments(
   patterns: DetectedPattern[],
   sourceRecordIds: string[],
 ): RiskAssessment[] {
+  if (!CLINICAL_REVIEW_APPROVED) {
+    return [];
+  }
   const byCategory = new Map<string, DetectedPattern[]>();
   for (const p of patterns) {
     const list = byCategory.get(p.category) ?? [];
@@ -513,6 +539,9 @@ export function buildAssessments(
 export function suggestSpecialty(
   patterns: DetectedPattern[],
 ): { specialty: string; urgency: string; basis: string } | null {
+  if (!CLINICAL_REVIEW_APPROVED) {
+    return null;
+  }
   const factors = new Set(patterns.map((p) => p.factor));
   const high = patterns.some((p) => p.severity === 2);
   if (factors.has("elevated_blood_pressure"))

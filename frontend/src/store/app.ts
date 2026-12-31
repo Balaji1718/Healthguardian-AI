@@ -4,16 +4,24 @@ import type { DailyCheckin, Goal, AppNotification } from "@/models";
 
 export type LanguageCode = "en" | "ta" | "hi";
 
+function syncDocumentLang(lang: LanguageCode) {
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = lang;
+  }
+}
+
 function getInitialLanguage(): LanguageCode {
   if (typeof window === "undefined") return "en";
   try {
     const saved = localStorage.getItem("healthguardian_language");
     if (saved === "ta" || saved === "hi" || saved === "en") {
+      syncDocumentLang(saved);
       return saved;
     }
   } catch {
     // Ignore storage errors
   }
+  syncDocumentLang("en");
   return "en";
 }
 
@@ -46,6 +54,7 @@ export const useAppStore = create<AppState>((set) => ({
   setAuthLoading: (authLoading) => set({ authLoading }),
   setOnline: (online) => set({ online }),
   setLanguage: (language) => {
+    syncDocumentLang(language);
     try {
       localStorage.setItem("healthguardian_language", language);
     } catch {

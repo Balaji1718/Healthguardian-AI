@@ -109,44 +109,127 @@ const CURATED_HEALTH_KNOWLEDGE = [
   },
 ];
 
+const TRUSTED_HEALTH_DOMAINS = new Set([
+  "who.int",
+  "cdc.gov",
+  "heart.org",
+  "diabetes.org",
+  "mayoclinic.org",
+  "hsph.harvard.edu",
+  "sleepfoundation.org",
+  "nih.gov",
+  "nhs.uk",
+]);
+
+const MAX_RAW_QUERY_LENGTH = 300;
+const MAX_RESULTS = 5;
+const SEARCH_TIMEOUT_MS = 6000;
+
+/**
+ * Validates and sanitizes outbound search queries to block PII/PHI leakage and oversized queries.
+ */
+export function sanitizePublicHealthQuery(rawQuery) {
+  if (typeof rawQuery !== "string" || !rawQuery.trim()) {
+    return {
+      ok: false,
+      blocked: true,
+      code: "EMPTY_QUERY",
+      reason: "Search query is required.",
+    };
+  }
+  const trimmed = rawQuery.trim();
+  if (trimmed.length > MAX_RAW_QUERY_LENGTH) {
+    return {
+      ok: false,
+      blocked: true,
+      code: "QUERY_TOO_LONG",
+      reason: `Search query exceeds ${MAX_RAW_QUERY_LENGTH} character limit.`,
+    };
+  }
+
+  const hasEmail = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(trimmed);
+  const hasPhone = /(?:\+?\d[\d\s\-()]{7,}\d)/.test(trimmed);
+  const hasBpRatio = /\b\d{2,3}\s*\/\s*\d{2,3}\b/.test(trimmed);
+  const hasVitalUnit = /\b\d+(?:\.\d+)?\s*(?:mg\/dl|mmol\/l|mmhg|bpm)\b/i.test(trimmed);
+  const hasPersonalVitalPhrase =
+    /\b(?:my|i|me|mine|patient)\s+(?:bp|blood\s*pressure|glucose|sugar|weight|a1c|hba1c)\b/i.test(
+      trimmed,
+    );
+
+  if (hasEmail || hasPhone || hasBpRatio || hasVitalUnit || hasPersonalVitalPhrase) {
+    return {
+      ok: false,
+      blocked: true,
+      code: "PHI_DETECTED",
+      reason:
+        "Query contains personal identifiers or private health readings. Remove personal details before searching public health guidelines.",
+    };
+  }
+
+  const clean = trimmed
+    .replace(/[^\w\s-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 150);
+
+  if (!clean) {
+    return {
+      ok: false,
+      blocked: true,
+      code: "EMPTY_QUERY",
+      reason: "Search query is required.",
+    };
+  }
+
+  return { ok: true, blocked: false, query: clean };
+}
+
 /**
  * Sanitizes user query to remove sensitive identifiable or personalized medical details.
  */
 export function sanitizeSearchQuery(query) {
-  if (typeof query !== "string") return "general public health guidelines";
-  return query
-    .replace(/\b(my|i|me|mine|user|patient)\b/gi, "")
-    .replace(/\b\d+(\.\d+)?\s*(mg\/dl|mmhg|kg|lbs|bpm)\b/gi, "")
-    .replace(/[^\w\s-]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 150) || "health guidelines";
+  const res = sanitizePublicHealthQuery(query);
+  return res.ok ? res.query : "general public health guidelines";
 }
 
 /**
  * Executes a live web search with privacy sanitization and curated medical fallbacks.
  */
-export async function executeWebSearch(rawQuery) {
-  const query = sanitizeSearchQuery(rawQuery);
+export async function executeWebSearch(rawQuery, fetchFn = globalThis.fetch) {
+  const sanitized = sanitizePublicHealthQuery(rawQuery);
+  if (!sanitized.ok) {
+    return {
+      ok: false,
+      blocked: true,
+      code: sanitized.code,
+      error: sanitized.reason,
+      results: [],
+    };
+  }
+  const query = sanitized.query;
   const lower = query.toLowerCase();
 
   // 1. Try DuckDuckGo Instant Answer API for live summary
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
     const ddgUrl = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
-    const res = await fetch(ddgUrl, { signal: controller.signal, headers: { "User-Agent": "HealthGuardian-AI/1.0" } });
-    clearTimeout(timer);
+    const res = await fetchFn(ddgUrl, {
+      signal: controller.signal,
+      headers: { "User-Agent": "HealthGuardian-AI/1.0" },
+    });
 
     if (res.ok) {
       const data = await res.json();
       const liveResults = [];
 
       if (data.AbstractText && data.AbstractURL) {
+        const domain = new URL(data.AbstractURL).hostname.replace(/^www\./, "");
         liveResults.push({
           title: data.Heading || data.AbstractSource || "Web Reference",
           url: data.AbstractURL,
-          domain: new URL(data.AbstractURL).hostname.replace(/^www\./, ""),
+          domain,
+          trustedDomain: TRUSTED_HEALTH_DOMAINS.has(domain),
           snippet: data.AbstractText.slice(0, 300),
           publishedAt: "Current",
         });
@@ -154,12 +237,14 @@ export async function executeWebSearch(rawQuery) {
 
       if (Array.isArray(data.RelatedTopics)) {
         for (const topic of data.RelatedTopics) {
-          if (topic.Text && topic.FirstURL && liveResults.length < 4) {
+          if (topic.Text && topic.FirstURL && liveResults.length < MAX_RESULTS) {
             try {
+              const domain = new URL(topic.FirstURL).hostname.replace(/^www\./, "");
               liveResults.push({
                 title: topic.Text.split(" - ")[0] || "Health Resource",
                 url: topic.FirstURL,
-                domain: new URL(topic.FirstURL).hostname.replace(/^www\./, ""),
+                domain,
+                trustedDomain: TRUSTED_HEALTH_DOMAINS.has(domain),
                 snippet: topic.Text.slice(0, 250),
                 publishedAt: "Current",
               });
@@ -174,13 +259,15 @@ export async function executeWebSearch(rawQuery) {
         return {
           ok: true,
           query,
-          results: liveResults,
+          results: liveResults.slice(0, MAX_RESULTS),
           source: "live_search",
         };
       }
     }
   } catch {
     // Network / timeout -> fallback to trusted medical knowledge base
+  } finally {
+    clearTimeout(timer);
   }
 
   // 2. Fallback to Curated Trusted Guidelines Database
@@ -189,7 +276,10 @@ export async function executeWebSearch(rawQuery) {
       return {
         ok: true,
         query,
-        results: item.results,
+        results: item.results.slice(0, MAX_RESULTS).map((r) => ({
+          ...r,
+          trustedDomain: TRUSTED_HEALTH_DOMAINS.has(r.domain),
+        })),
         source: "curated_guidelines",
       };
     }
@@ -204,6 +294,7 @@ export async function executeWebSearch(rawQuery) {
         title: "World Health Organization (WHO) Health Topics",
         url: "https://www.who.int/health-topics",
         domain: "who.int",
+        trustedDomain: true,
         snippet: "Global public health guidance, preventive care standards, and evidence-based clinical recommendations from the WHO.",
         publishedAt: "2024",
       },
@@ -211,6 +302,7 @@ export async function executeWebSearch(rawQuery) {
         title: "Centers for Disease Control and Prevention (CDC)",
         url: "https://www.cdc.gov",
         domain: "cdc.gov",
+        trustedDomain: true,
         snippet: "Public health guidelines, disease prevention strategies, and healthy living recommendations.",
         publishedAt: "2024",
       },

@@ -1,5 +1,5 @@
 import { glucoseMgDl } from "@/core/glucose";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useMemo } from "react";
 import {
   CartesianGrid,
@@ -13,13 +13,19 @@ import {
 import { PageHeader } from "@/components/layout/AppShell";
 import { Disclaimer, EmptyState, ErrorState, LoadingState } from "@/components/common/States";
 import { useUid } from "@/features/auth/useAuth";
-import { useCheckins, useHealthRecords } from "@/features/health/queries";
-import { toDate } from "@/services/firebase/repositories";
+import { useCheckinsHistory, useVerifiedLabHistory } from "@/features/health/queries";
+import {
+  groupUnitSafeBiomarkerSeries,
+  resolveHistoryDateWindow,
+  type HistoryRangePreset,
+} from "@/features/health/historyHelpers";
+import { checkinIdForDate, toDate } from "@/services/firebase/repositories";
 import { cn } from "@/lib/utils";
 import { formatSymptom } from "@/locales/formatters";
 import { useTranslation } from "@/locales/i18n";
 import { Badge } from "@/components/ui/badge";
-import { FileText, Activity } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { FileText, Activity, Edit3, AlertTriangle } from "lucide-react";
 
 export const Route = createFileRoute("/app/history")({
   component: History,
@@ -40,18 +46,46 @@ export const Route = createFileRoute("/app/history")({
 });
 
 const PAGE_SIZE = 30;
+const RANGE_PRESETS: Array<{ id: HistoryRangePreset; label: string }> = [
+  { id: "30d", label: "30 Days" },
+  { id: "90d", label: "90 Days" },
+  { id: "1y", label: "1 Year" },
+  { id: "5y", label: "5 Years" },
+  { id: "custom", label: "Custom" },
+];
 
 function History() {
   const [page, setPage] = useState(0);
+  const [rangePreset, setRangePreset] = useState<HistoryRangePreset>("90d");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
   const uid = useUid();
   const { t } = useTranslation();
-  const { data, isLoading, isError, refetch } = useCheckins(uid, 120);
+
+  const dateWindow = useMemo(
+    () => resolveHistoryDateWindow(rangePreset, customStart, customEnd),
+    [rangePreset, customStart, customEnd],
+  );
+
   const {
-    data: healthRecordsData,
+    data: checkinsPages,
+    isLoading,
+    isError,
+    refetch,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useCheckinsHistory(uid, dateWindow);
+
+  const {
+    data: labPages,
     isLoading: isLoadingRecords,
     isError: isErrorRecords,
     refetch: refetchRecords,
-  } = useHealthRecords(uid, undefined, 200);
+    fetchNextPage: fetchNextLabPage,
+    hasNextPage: hasNextLabPage,
+    isFetchingNextPage: isFetchingNextLabPage,
+  } = useVerifiedLabHistory(uid, dateWindow);
 
   const [activeTab, setActiveTab] = useState<"checkins" | "biomarkers">("checkins");
   const [selectedBiomarker, setSelectedBiomarker] = useState<string>("all");
@@ -60,41 +94,36 @@ function History() {
   >("sleepHours");
 
   const labRecords = useMemo(() => {
-    return (healthRecordsData ?? []).filter((r) =>
+    const flat = (labPages?.pages ?? []).flatMap((p) => p.items);
+    return flat.filter((r) =>
       Boolean(r && r.sourceType === "medical_report" && r.userVerified === true && r.metric),
     );
-  }, [healthRecordsData]);
+  }, [labPages]);
 
   const uniqueBiomarkers = useMemo(() => {
     return Array.from(new Set(labRecords.map((r) => r.metric)));
   }, [labRecords]);
 
+  const effectiveSelectedBiomarker = useMemo(() => {
+    if (selectedBiomarker === "all") return "all";
+    return uniqueBiomarkers.includes(selectedBiomarker) ? selectedBiomarker : "all";
+  }, [selectedBiomarker, uniqueBiomarkers]);
+
   const filteredLabRecords = useMemo(() => {
-    if (selectedBiomarker === "all") return labRecords;
-    return labRecords.filter((r) => r.metric === selectedBiomarker);
-  }, [labRecords, selectedBiomarker]);
+    if (effectiveSelectedBiomarker === "all") return labRecords;
+    return labRecords.filter((r) => r.metric === effectiveSelectedBiomarker);
+  }, [labRecords, effectiveSelectedBiomarker]);
 
-  const biomarkerChartPoints = useMemo(() => {
-    if (selectedBiomarker === "all") return [];
-    const units = new Set(filteredLabRecords.map((r) => r.unit?.trim()));
-    if (units.size !== 1 || !filteredLabRecords[0]?.unit?.trim()) return [];
-    return [...filteredLabRecords]
-      .reverse()
-      .map((r) => {
-        const d = r?.recordedAt ? toDate(r.recordedAt) : null;
-        const formattedDate =
-          d instanceof Date && !isNaN(d.getTime())
-            ? d.toLocaleDateString(undefined, { month: "short", day: "numeric" })
-            : "";
-        return {
-          date: formattedDate,
-          value: typeof r?.numericValue === "number" ? r.numericValue : null,
-        };
-      })
-      .filter((p) => typeof p.value === "number");
-  }, [filteredLabRecords, selectedBiomarker]);
+  const biomarkerSeries = useMemo(() => {
+    if (effectiveSelectedBiomarker === "all") {
+      return { compatible: true, unit: null, units: [], points: [] };
+    }
+    return groupUnitSafeBiomarkerSeries(filteredLabRecords);
+  }, [filteredLabRecords, effectiveSelectedBiomarker]);
 
-  if (isLoading || isLoadingRecords) return <LoadingState label={t("common.loading")} />;
+  if (dateWindow.ok && (isLoading || isLoadingRecords)) {
+    return <LoadingState label={t("common.loading")} />;
+  }
   if (isError || isErrorRecords) {
     return (
       <ErrorState
@@ -106,10 +135,13 @@ function History() {
     );
   }
 
-  const checkins = (data ?? []).filter((c) => Boolean(c && typeof c === "object"));
-  const pageCount = Math.ceil(checkins.length / PAGE_SIZE);
+  const checkins = (checkinsPages?.pages ?? [])
+    .flatMap((p) => p.items)
+    .filter((c) => Boolean(c && typeof c === "object"));
+  const pageCount = Math.max(1, Math.ceil(checkins.length / PAGE_SIZE));
   const currentPage = Math.max(0, Math.min(page, pageCount - 1));
   const firstRow = currentPage * PAGE_SIZE;
+
   const points = [...checkins]
     .reverse()
     .map((c) => {
@@ -183,6 +215,61 @@ function History() {
   return (
     <div>
       <PageHeader title={t("history.title")} description={t("history.subtitle")} />
+
+      {/* Date-Range Filter Bar (up to 5 years / custom range) */}
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        {RANGE_PRESETS.map((preset) => (
+          <button
+            key={preset.id}
+            type="button"
+            onClick={() => {
+              setPage(0);
+              setRangePreset(preset.id);
+            }}
+            className={cn(
+              "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
+              rangePreset === preset.id
+                ? "border-primary bg-primary text-primary-foreground"
+                : "hover:bg-muted text-muted-foreground",
+            )}
+          >
+            {preset.label}
+          </button>
+        ))}
+
+        {rangePreset === "custom" && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <input
+              type="date"
+              aria-label="History start date"
+              value={customStart}
+              onChange={(e) => {
+                setPage(0);
+                setCustomStart(e.target.value);
+              }}
+              className="h-8 rounded-md border bg-background px-2 text-xs"
+            />
+            <span className="text-muted-foreground">to</span>
+            <input
+              type="date"
+              aria-label="History end date"
+              value={customEnd}
+              onChange={(e) => {
+                setPage(0);
+                setCustomEnd(e.target.value);
+              }}
+              className="h-8 rounded-md border bg-background px-2 text-xs"
+            />
+          </div>
+        )}
+      </div>
+
+      {!dateWindow.ok && (
+        <div className="mb-4 flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+          <AlertTriangle className="size-4 shrink-0" />
+          <span>{dateWindow.error}</span>
+        </div>
+      )}
 
       {/* Top Tab Toggle */}
       <div className="flex items-center gap-2 mb-6 border-b pb-3">
@@ -287,73 +374,103 @@ function History() {
                     <th className="px-4 py-2.5 font-medium">{t("history.tableExercise")}</th>
                     <th className="px-4 py-2.5 font-medium">{t("history.tableSymptoms")}</th>
                     <th className="px-4 py-2.5 font-medium">{t("history.tableSource")}</th>
+                    <th className="px-4 py-2.5 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {checkins.slice(firstRow, firstRow + PAGE_SIZE).map((c) => (
-                    <tr key={c.id} className="border-b last:border-0">
-                      <td className="px-4 py-2.5 font-medium">
-                        {toDate(c.date)?.toLocaleDateString() ?? "—"}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        {c.sleepHours != null ? `${c.sleepHours}h` : "—"}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        {c.waterGlasses != null ? `${c.waterGlasses}` : "—"}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        {c.exerciseMinutes != null ? `${c.exerciseMinutes}m` : "—"}
-                      </td>
-                      <td className="px-4 py-2.5 capitalize text-muted-foreground">
-                        {c.symptoms?.length
-                          ? c.symptoms.map((s) => formatSymptom(s, t)).join(", ")
-                          : "—"}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
-                          {getSourceLabel(c.source)}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                  {checkins.slice(firstRow, firstRow + PAGE_SIZE).map((c) => {
+                    const parsedDate = c.date ? toDate(c.date) : null;
+                    const civilDate =
+                      c.dateCivil ||
+                      c.id ||
+                      (parsedDate ? checkinIdForDate(parsedDate) : undefined);
+                    return (
+                      <tr key={c.id} className="border-b last:border-0">
+                        <td className="px-4 py-2.5 font-medium">
+                          {parsedDate?.toLocaleDateString() ?? civilDate ?? "—"}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          {c.sleepHours != null ? `${c.sleepHours}h` : "—"}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          {c.waterGlasses != null ? `${c.waterGlasses}` : "—"}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          {c.exerciseMinutes != null ? `${c.exerciseMinutes}m` : "—"}
+                        </td>
+                        <td className="px-4 py-2.5 capitalize text-muted-foreground">
+                          {c.symptoms?.length
+                            ? c.symptoms.map((s) => formatSymptom(s, t)).join(", ")
+                            : "—"}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+                            {getSourceLabel(c.source)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          {civilDate && (
+                            <Link
+                              to="/app/checkin"
+                              search={{ date: civilDate }}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                            >
+                              <Edit3 className="size-3" /> Edit
+                            </Link>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
-              {pageCount > 1 && (
-                <div className="sticky left-0 flex items-center justify-between gap-2 border-t p-3 text-sm">
-                  <button
-                    type="button"
-                    className="rounded-md border px-3 py-2 disabled:opacity-40"
-                    disabled={currentPage === 0}
-                    onClick={() => setPage(currentPage - 1)}
-                  >
-                    {t("common.previous")}
-                  </button>
-                  <span aria-live="polite">
-                    {firstRow + 1}–{Math.min(firstRow + PAGE_SIZE, checkins.length)} /{" "}
-                    {checkins.length}
+              {(pageCount > 1 || hasNextPage) && (
+                <div className="sticky left-0 flex flex-wrap items-center justify-between gap-2 border-t p-3 text-sm">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className="rounded-md border px-3 py-2 disabled:opacity-40"
+                      disabled={currentPage === 0}
+                      onClick={() => setPage(currentPage - 1)}
+                    >
+                      {t("common.previous")}
+                    </button>
+                    <button
+                      type="button"
+                      className="rounded-md border px-3 py-2 disabled:opacity-40"
+                      disabled={currentPage + 1 >= pageCount}
+                      onClick={() => setPage(currentPage + 1)}
+                    >
+                      {t("common.next")}
+                    </button>
+                  </div>
+                  <span aria-live="polite" className="text-xs text-muted-foreground">
+                    {firstRow + 1}–{Math.min(firstRow + PAGE_SIZE, checkins.length)} of{" "}
+                    {checkins.length} loaded{hasNextPage ? " (more available)" : ""}
                   </span>
-                  <button
-                    type="button"
-                    className="rounded-md border px-3 py-2 disabled:opacity-40"
-                    disabled={currentPage + 1 >= pageCount}
-                    onClick={() => setPage(currentPage + 1)}
-                  >
-                    {t("common.next")}
-                  </button>
+                  {hasNextPage && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isFetchingNextPage}
+                      onClick={() => void fetchNextPage()}
+                    >
+                      {isFetchingNextPage ? t("common.loading") : "Load older records"}
+                    </Button>
+                  )}
                 </div>
               )}
             </section>
           </>
         )
-      ) : /* Verified Lab Biomarkers Tab */
-      labRecords.length === 0 ? (
+      ) : labRecords.length === 0 ? (
         <EmptyState
           title="No Verified Lab Biomarkers Yet"
           description="Verified clinical biomarkers will automatically appear here once you review and confirm an uploaded medical report."
         />
       ) : (
         <div className="space-y-4">
-          {/* Biomarker filter pills */}
           {uniqueBiomarkers.length > 1 && (
             <div className="flex flex-wrap gap-2">
               <button
@@ -361,7 +478,7 @@ function History() {
                 onClick={() => setSelectedBiomarker("all")}
                 className={cn(
                   "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
-                  selectedBiomarker === "all"
+                  effectiveSelectedBiomarker === "all"
                     ? "border-primary bg-primary text-primary-foreground"
                     : "hover:bg-muted text-muted-foreground",
                 )}
@@ -377,7 +494,7 @@ function History() {
                     onClick={() => setSelectedBiomarker(bio)}
                     className={cn(
                       "rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer",
-                      selectedBiomarker === bio
+                      effectiveSelectedBiomarker === bio
                         ? "border-primary bg-primary text-primary-foreground"
                         : "hover:bg-muted text-muted-foreground",
                     )}
@@ -389,50 +506,62 @@ function History() {
             </div>
           )}
 
-          {/* Longitudinal Chart for Selected Biomarker */}
-          {selectedBiomarker !== "all" && biomarkerChartPoints.length >= 2 && (
-            <section className="surface p-4 rounded-2xl border">
-              <div className="mb-2">
-                <h3 className="font-semibold text-sm text-foreground">{selectedBiomarker} Trend</h3>
-                <p className="text-xs text-muted-foreground">
-                  Longitudinal values from your confirmed medical reports.
-                </p>
-              </div>
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart
-                    data={biomarkerChartPoints}
-                    margin={{ top: 10, right: 12, bottom: 0, left: -18 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
-                    <XAxis
-                      dataKey="date"
-                      tick={{ fontSize: 12 }}
-                      stroke="var(--color-muted-foreground)"
-                    />
-                    <YAxis tick={{ fontSize: 12 }} stroke="var(--color-muted-foreground)" />
-                    <Tooltip
-                      contentStyle={{
-                        background: "var(--color-card)",
-                        border: "1px solid var(--color-border)",
-                        borderRadius: "0.75rem",
-                        fontSize: 12,
-                      }}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="value"
-                      stroke="var(--color-chart-2)"
-                      strokeWidth={2}
-                      dot={{ r: 4 }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            </section>
+          {effectiveSelectedBiomarker !== "all" && !biomarkerSeries.compatible && (
+            <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="size-4 shrink-0" />
+              <span>
+                Chart hidden because {effectiveSelectedBiomarker} has mixed units (
+                {biomarkerSeries.units.join(", ")}). Values are shown separately in the table below.
+              </span>
+            </div>
           )}
 
-          {/* Biomarker Table */}
+          {effectiveSelectedBiomarker !== "all" &&
+            biomarkerSeries.compatible &&
+            biomarkerSeries.points.length >= 2 && (
+              <section className="surface p-4 rounded-2xl border">
+                <div className="mb-2">
+                  <h3 className="font-semibold text-sm text-foreground">
+                    {effectiveSelectedBiomarker} Trend ({biomarkerSeries.unit})
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    Longitudinal values from your confirmed medical reports.
+                  </p>
+                </div>
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart
+                      data={biomarkerSeries.points}
+                      margin={{ top: 10, right: 12, bottom: 0, left: -18 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
+                      <XAxis
+                        dataKey="date"
+                        tick={{ fontSize: 12 }}
+                        stroke="var(--color-muted-foreground)"
+                      />
+                      <YAxis tick={{ fontSize: 12 }} stroke="var(--color-muted-foreground)" />
+                      <Tooltip
+                        contentStyle={{
+                          background: "var(--color-card)",
+                          border: "1px solid var(--color-border)",
+                          borderRadius: "0.75rem",
+                          fontSize: 12,
+                        }}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="value"
+                        stroke="var(--color-chart-2)"
+                        strokeWidth={2}
+                        dot={{ r: 4 }}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              </section>
+            )}
+
           <section className="surface overflow-x-auto rounded-2xl border">
             <table className="w-full text-sm">
               <thead className="border-b bg-muted/50 text-left">
@@ -457,7 +586,7 @@ function History() {
                     </td>
                     <td className="px-4 py-2.5 font-semibold text-foreground">{r.metric}</td>
                     <td className="px-4 py-2.5 font-mono font-bold text-foreground">
-                      {r.valueText || r.numericValue || "—"}
+                      {r.valueText ?? (r.numericValue != null ? String(r.numericValue) : "—")}
                     </td>
                     <td className="px-4 py-2.5 text-xs text-muted-foreground">{r.unit || "—"}</td>
                     <td className="px-4 py-2.5 text-xs text-muted-foreground">
@@ -477,6 +606,19 @@ function History() {
                 ))}
               </tbody>
             </table>
+            {hasNextLabPage && (
+              <div className="flex justify-end border-t p-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isFetchingNextLabPage}
+                  onClick={() => void fetchNextLabPage()}
+                >
+                  {isFetchingNextLabPage ? t("common.loading") : "Load older lab results"}
+                </Button>
+              </div>
+            )}
           </section>
         </div>
       )}

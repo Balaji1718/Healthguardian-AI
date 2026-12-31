@@ -6,11 +6,14 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { pathToFileURL } from 'node:url';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-dotenv.config({ path: path.resolve(__dirname, '.env') });
+if (process.env.NODE_ENV !== 'test') {
+  dotenv.config({ path: path.resolve(__dirname, '.env') });
+}
 
-import { createServer as createViteServer } from 'vite';
 import { getProviderHealth, providerAvailability, PROVIDER_REGISTRY, routeCompletion, testProvider } from './ai-provider-router.js';
 import { budgetFor, reserveBudget } from './ai-capacity.js';
 import { createHash } from 'node:crypto';
@@ -19,15 +22,69 @@ import { extractConversationalCheckin, convertAndImproveTranscript } from './con
 import { interpretUserInput } from './interpretation-orchestrator.js';
 import { understandMedicalDocument } from './document-understanding.js';
 import { sendUserPush, verifyIdToken, getAdminApp } from './firebase-admin.js';
-import { sendPasswordResetOtp, verifyPasswordResetOtp, resetPasswordWithToken } from './auth-otp.js';
+import { getFirestore } from 'firebase-admin/firestore';
+import { registerWp02Routes } from './wp02-routes.js';
+import { registerWp04Routes } from './wp04-routes.js';
+import { registerWp06Routes } from './wp06-routes.js';
+import { registerWp07Routes } from './wp07-routes.js';
+import { registerWp11Routes } from './wp11-routes.js';
+import { registerWp12Routes } from './wp12-routes.js';
+import { registerWp14Routes } from './wp14-routes.js';
+import { registerWp15Routes } from './wp15-routes.js';
+import { registerWp17Routes } from './wp17-routes.js';
+import { registerWp18Routes } from './wp18-routes.js';
+import { registerWp19Routes } from './wp19-routes.js';
+import { buildGenericPushPayload } from './notification-policy.js';
+import { safeLog, sendSafeError } from './safe-logger.js';
 
 const frontendRoot = path.resolve(__dirname, '../frontend');
 const isProduction = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
 const port = Number(process.env.PORT) || 3000;
 const app = express();
-const server = http.createServer(app);
+let server;
 
+const allowedOrigins = new Set(
+  [
+    ...(process.env.ALLOWED_ORIGINS || '').split(','),
+    process.env.FRONTEND_URL,
+    process.env.CORS_ORIGIN,
+    process.env.APP_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : '',
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+    'http://localhost:3000',
+    'http://localhost:5173',
+    'http://127.0.0.1:3000',
+    'http://127.0.0.1:5173',
+  ]
+    .map((value) => (value || '').trim().replace(/\/$/, ''))
+    .filter(Boolean),
+);
+
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
+app.use((req, res, next) => {
+  const requestOrigin = req.get('origin')?.replace(/\/$/, '');
+  if (requestOrigin && allowedOrigins.has(requestOrigin)) {
+    res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type,Authorization,X-FCM-Internal-Secret',
+    );
+  }
+  if (req.method === 'OPTIONS') {
+    if (requestOrigin && !allowedOrigins.has(requestOrigin)) {
+      return res.sendStatus(403);
+    }
+    return res.sendStatus(204);
+  }
+  return next();
+});
+app.use('/api/backup/restore', express.json({ limit: '10mb' }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
@@ -65,212 +122,17 @@ app.get('/api/ai/health', (_req, res) => {
   res.json({ providers: getProviderHealth() });
 });
 
-// Public status is read-only. Quota-consuming routes require a verified user.
-app.use('/api/ai', async (req, res, next) => {
-  try {
-    const token = /^Bearer (\S+)$/i.exec(req.get('authorization') || '')?.[1];
-    if (!token) return res.status(401).json({ error: 'Sign in to use AI features.' });
-    if (!getAdminApp()) return res.status(503).json({ error: 'AI authentication is unavailable.' });
-    const user = await verifyIdToken(token);
-    if (!user?.uid) return res.status(401).json({ error: 'Sign in to use AI features.' });
-    if (req.path === '/diagnostics' && user.admin !== true) return res.sendStatus(403);
-    const userKey = createHash('sha256').update(user.uid).digest('hex');
-    if (!(await reserveBudget([{ id: 'user-' + userKey, window: Math.floor(Date.now() / 60000), cost: 1, limit: 20 }]))) {
-      return res.status(429).json({ error: 'AI request limit reached. Try again shortly.' });
-    }
-    next();
-  } catch {
-    res.status(503).json({ error: 'AI access is temporarily unavailable.' });
-  }
-});
-
-app.post('/api/ai/complete', async (req, res) => {
-  const messages = Array.isArray(req.body?.messages) ? req.body.messages : [];
-  if (messages.some((m) => !m || typeof m.content !== 'string' || !['user','assistant','system'].includes(m.role))) {
-    return res.status(400).json({ error: 'Invalid chat message.' });
-  }
-  if (!messages.length) return res.status(400).json({ error: 'At least one message is required.' });
-  try {
-    return res.status(200).json(await routeCompletion({
-      task: req.body?.task === 'insights' ? 'insights' : 'assistant',
-      reserveBudget,
-      messages,
-      temperature: req.body?.temperature,
-      maxTokens: Math.max(1, Math.min(3500, Math.floor(Number(req.body?.maxTokens ?? req.body?.max_tokens) || 900))),
-      json: req.body?.json === true,
-    }));
-  } catch {
-    return res.status(500).json({ error: 'AI completion failed.' });
-  }
-});
-
-app.post('/api/ai/search', async (req, res) => {
-  const query = typeof req.body?.query === 'string' ? req.body.query : '';
-  if (!query.trim()) return res.status(400).json({ error: 'Query is required.' });
-  try {
-    const searchResult = await executeWebSearch(query);
-    return res.status(200).json(searchResult);
-  } catch {
-    return res.status(500).json({ error: 'Web search failed.' });
-  }
-});
-
-app.post('/api/ai/interpret', async (req, res) => {
-  const text = typeof req.body?.text === 'string' ? req.body.text : '';
-  const language = typeof req.body?.language === 'string' ? req.body.language : 'en';
-  const userContext = req.body?.userContext || {};
-  if (!text.trim()) return res.status(400).json({ ok: false, error: 'Text is required.' });
-  try {
-    const result = await interpretUserInput(text, language, userContext, { reserveBudget });
-    return res.status(200).json(result);
-  } catch {
-    return res.status(500).json({ ok: false, error: 'Interpretation failed.' });
-  }
-});
-
-app.post('/api/ai/extract-checkin', async (req, res) => {
-  const text = typeof req.body?.text === 'string' ? req.body.text : '';
-  const language = typeof req.body?.language === 'string' ? req.body.language : 'en';
-  const userContext = req.body?.userContext || {};
-  if (!text.trim()) return res.status(400).json({ ok: false, error: 'Text is required.' });
-  try {
-    const result = await interpretUserInput(text, language, userContext, { reserveBudget, documentInput: req.body?.documentInput === true });
-    return res.status(200).json(result);
-  } catch {
-    return res.status(500).json({ ok: false, error: 'Conversational extraction failed.' });
-  }
-});
-
-app.post('/api/ai/improve-transcript', async (req, res) => {
-  const text = typeof req.body?.text === 'string' ? req.body.text : '';
-  const language = typeof req.body?.language === 'string' ? req.body.language : 'en';
-  if (!text.trim()) return res.status(400).json({ ok: false, error: 'Text is required.' });
-  try {
-    const result = await convertAndImproveTranscript(text, language, { reserveBudget });
-    return res.status(200).json(result);
-  } catch {
-    return res.status(500).json({ ok: false, error: 'Transcript improvement failed.' });
-  }
-});
-
-app.post('/api/ai/understand-document', async (req, res) => {
-  const pages = Array.isArray(req.body?.pages) ? req.body.pages : [];
-  const reportMeta = req.body?.reportMeta || {};
-  if (pages.some((page) => !page || typeof page.text !== 'string')) {
-    return res.status(400).json({ ok: false, error: 'Invalid document page.' });
-  }
-  if (!pages.length) return res.status(400).json({ ok: false, error: 'At least one page is required.' });
-  try {
-    const outcome = await understandMedicalDocument(pages, reportMeta, { reserveBudget });
-    return res.status(200).json({ ok: true, data: outcome });
-  } catch (err) {
-    console.error('Document understanding error:', err);
-    return res.status(500).json({ ok: false, error: 'Document understanding failed.' });
-  }
-});
-
-app.post('/api/support/email', async (req, res) => {
-  const { type, reason, message, priority, userEmail, userName, requestId } = req.body ?? {};
-  if (typeof reason !== 'string' || !reason.trim()) {
-    return res.status(400).json({ ok: false, error: 'Support summary is required.' });
-  }
-
-  const recipient = process.env.SUPPORT_EMAIL_TO || 'balajiteen18@gmail.com';
-  const apiKey = process.env.RESEND_API_KEY;
-
-  // 1. Permanently record in Firestore global support queue
-  try {
-    const { getFirestore } = await import('firebase-admin/firestore');
-    const db = getFirestore();
-    await db.collection('supportTickets').add({
-      requestId: requestId || null,
-      type: type || 'question',
-      priority: priority || 'normal',
-      summary: reason.trim(),
-      details: typeof message === 'string' ? message.trim() : '',
-      userEmail: userEmail || 'anonymous',
-      userName: userName || 'Anonymous',
-      recipient,
-      status: 'received',
-      createdAt: new Date(),
-    });
-  } catch (err) {
-    console.warn('Firestore ticket backup error:', err.message);
-  }
-
-  const text = [
-    `Request ID: ${requestId || 'not provided'}`,
-    `Type: ${type || 'question'}`,
-    `Priority: ${priority || 'normal'}`,
-    `User: ${userName || 'Unknown'}${userEmail ? ` <${userEmail}>` : ''}`,
-    '',
-    `Summary: ${reason.trim()}`,
-    `Details: ${typeof message === 'string' && message.trim() ? message.trim() : 'No additional details.'}`,
-  ].join('\n');
-
-  if (!apiKey) {
-    console.log(`[Support Ticket] Recorded for ${recipient} without Resend key: ${reason.trim()}`);
-    return res.status(200).json({ ok: true, delivered: false, stored: true, recipient });
-  }
-
-  try {
-    const response = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: process.env.SUPPORT_EMAIL_FROM || 'HealthGuardian Support <onboarding@resend.dev>',
-        to: [recipient],
-        subject: `[HealthGuardian Support] ${reason.trim()}`,
-        text,
-      }),
-    });
-
-    const resJson = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      console.error('[Support Email] Resend returned error:', response.status, resJson);
-      return res.status(200).json({ ok: true, delivered: false, stored: true, error: resJson.message });
-    }
-    console.log(`[Support Email] Successfully sent ticket to ${recipient}, id: ${resJson.id}`);
-    return res.status(200).json({ ok: true, delivered: true, id: resJson.id });
-  } catch (err) {
-    console.error('[Support Email] Dispatch failed:', err.message);
-    return res.status(200).json({ ok: true, delivered: false, stored: true, error: err.message });
-  }
-});
-
-// Authentication OTP Password Reset Endpoints
-app.post('/api/auth/otp/send', async (req, res) => {
-  const email = req.body?.email;
-  const clientIp = req.ip || req.socket?.remoteAddress || '';
-  const result = await sendPasswordResetOtp(email, clientIp);
-  if (!result.ok) {
-    return res.status(400).json(result);
-  }
-  return res.status(200).json(result);
-});
-
-app.post('/api/auth/otp/verify', async (req, res) => {
-  const email = req.body?.email;
-  const otp = req.body?.otp;
-  const result = await verifyPasswordResetOtp(email, otp);
-  if (!result.ok) {
-    return res.status(400).json(result);
-  }
-  return res.status(200).json(result);
-});
-
-app.post('/api/auth/otp/reset-password', async (req, res) => {
-  const resetSessionToken = req.body?.resetSessionToken;
-  const newPassword = req.body?.newPassword;
-  const result = await resetPasswordWithToken(resetSessionToken, newPassword);
-  if (!result.ok) {
-    return res.status(400).json(result);
-  }
-  return res.status(200).json(result);
-});
+registerWp02Routes(app);
+registerWp19Routes(app);
+registerWp04Routes(app);
+registerWp06Routes(app);
+registerWp07Routes(app);
+registerWp11Routes(app);
+registerWp12Routes(app);
+registerWp14Routes(app);
+registerWp15Routes(app);
+registerWp17Routes(app);
+registerWp18Routes(app);
 
 async function authenticateNotificationRequest(req, res, next) {
   const secret = process.env.FCM_INTERNAL_SECRET;
@@ -297,11 +159,12 @@ async function authenticateNotificationRequest(req, res, next) {
 }
 
 async function queueDirectPush(req, res) {
-  const { uid, title, body } = req.body || {};
+  const { uid, title, body, category = 'general' } = req.body || {};
   if (![uid, title, body].every(v => typeof v === 'string' && v.length > 0 && v.length <= 300)) return res.sendStatus(400);
   try {
-    const key = createHash('sha256').update(title + ':' + body + ':' + Math.floor(Date.now()/60000)).digest('hex');
-    const id = await enqueueNotification(uid, { eventKey: key, title, message: body, type: 'reminder', category: 'general', priority: 'low' });
+    const generic = buildGenericPushPayload(typeof category === 'string' ? category : 'general', 'en');
+    const key = createHash('sha256').update(generic.title + ':' + generic.body + ':' + Math.floor(Date.now()/60000)).digest('hex');
+    const id = await enqueueNotification(uid, { eventKey: key, title: generic.title, message: generic.body, type: 'reminder', category: generic.category, priority: 'low' });
     res.json({ ok: true, accepted: true, id });
     void drainNotifications().catch(console.error);
   } catch { res.sendStatus(503); }
@@ -313,25 +176,53 @@ app.post('/api/notifications/register-token', authenticateNotificationRequest, a
   const { uid, token, origin } = req.body || {};
   if (typeof uid !== 'string' || typeof token !== 'string' || !token || token.length > 4096 || typeof origin !== 'string' || origin !== req.get('origin')) return res.sendStatus(400);
   try {
-    const { getFirestore } = await import('firebase-admin/firestore');
+    const { FieldValue, getFirestore } = await import('firebase-admin/firestore');
     const db = getFirestore(getAdminApp());
-    const owner = db.collection('pushTokenOwners').doc(createHash('sha256').update(token).digest('hex'));
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const owner = db.collection('pushTokenOwners').doc(tokenHash);
+    const lcSnap = await db.doc(`users/${uid}/lifecycleState/main`).get();
+    const dataGeneration = typeof lcSnap.data()?.dataGeneration === 'number' ? lcSnap.data().dataGeneration : 1;
     await db.runTransaction(async tx => {
       const previous = await tx.get(owner);
-      if (previous.exists && previous.data().uid !== uid) tx.delete(db.collection('users').doc(previous.data().uid).collection('deviceTokens').doc(token));
-      tx.set(owner, { uid });
-      tx.set(db.collection('users').doc(uid).collection('deviceTokens').doc(token), { token, origin, updatedAt: new Date() });
-      tx.set(db.collection('notificationControls').doc(uid), { preferredToken: token }, { merge: true });
+      if (previous.exists && previous.data().uid !== uid) {
+        const prevUid = previous.data().uid;
+        tx.delete(db.collection('users').doc(prevUid).collection('deviceTokens').doc(tokenHash));
+        if (/^[A-Za-z0-9._:-]{1,1500}$/.test(token)) {
+          tx.delete(db.collection('users').doc(prevUid).collection('deviceTokens').doc(token));
+        }
+      }
+      tx.set(owner, { uid, origin, revoked: false, updatedAt: FieldValue.serverTimestamp() });
+      tx.set(db.collection('users').doc(uid).collection('deviceTokens').doc(tokenHash), {
+        token, origin, schemaVersion: 2, dataGeneration, updatedAt: FieldValue.serverTimestamp(),
+      });
+      tx.set(db.collection('notificationControls').doc(uid), { preferredTokenHash: tokenHash }, { merge: true });
     });
-    res.json({ ok: true });
+    res.json({ ok: true, tokenHash });
   } catch { res.sendStatus(503); }
 });
 app.post('/api/notifications/unregister-token', authenticateNotificationRequest, async (req, res) => {
   const { token } = req.body || {};
   if (!req.user || typeof token !== 'string' || !token || token.length > 4096) return res.sendStatus(400);
   try {
-    const { getFirestore } = await import('firebase-admin/firestore');
-    await getFirestore(getAdminApp()).collection('users').doc(req.user.uid).collection('deviceTokens').doc(token).delete();
+    const { FieldValue, getFirestore } = await import('firebase-admin/firestore');
+    const db = getFirestore(getAdminApp());
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const ownerRef = db.collection('pushTokenOwners').doc(tokenHash);
+    const outcome = await db.runTransaction(async tx => {
+      const ownerSnap = await tx.get(ownerRef);
+      if (ownerSnap.exists && ownerSnap.data()?.uid && ownerSnap.data().uid !== req.user.uid) {
+        return { forbidden: true };
+      }
+      if (ownerSnap.exists) {
+        tx.set(ownerRef, { revoked: true, revokedAt: FieldValue.serverTimestamp() }, { merge: true });
+      }
+      tx.delete(db.collection('users').doc(req.user.uid).collection('deviceTokens').doc(tokenHash));
+      if (/^[A-Za-z0-9._:-]{1,1500}$/.test(token)) {
+        tx.delete(db.collection('users').doc(req.user.uid).collection('deviceTokens').doc(token));
+      }
+      return { forbidden: false };
+    });
+    if (outcome.forbidden) return res.status(403).json({ ok: false, error: 'Forbidden' });
     res.json({ ok: true });
   } catch { res.sendStatus(503); }
 });
@@ -368,7 +259,9 @@ app.post('/api/notifications/reminder', authenticateNotificationRequest, async (
   catch { return res.status(400).json({ error: 'Invalid timezone' }); }
   try {
     const { getFirestore } = await import('firebase-admin/firestore');
-    await getFirestore(getAdminApp()).collection('notificationSchedules').doc(req.user.uid).set({ time, timezone, enabled, dueAt });
+    const db = getFirestore(getAdminApp());
+    await db.collection('notificationSchedules').doc(req.user.uid).set({ time, timezone, enabled, dueAt });
+    await db.collection('notificationControls').doc(req.user.uid).set({ enabled, dailyReminderTime: time, timezone }, { merge: true });
     res.json({ ok: true });
   } catch { res.sendStatus(503); }
 });
@@ -381,7 +274,8 @@ app.post('/api/notifications/events', authenticateNotificationRequest, async (re
     return res.status(400).json({ ok: false, error: 'Invalid notification' });
   }
   try {
-    const id = await enqueueNotification(uid, { title, message, eventKey, type, category, priority, dueAt });
+    const generic = buildGenericPushPayload(category, 'en');
+    const id = await enqueueNotification(uid, { title: generic.title, message: generic.body, eventKey, type, category: generic.category, priority, dueAt });
     res.json({ ok: true, id });
     void drainNotifications().catch(console.error);
   } catch { res.status(503).json({ ok: false, error: 'Notification could not be queued' }); }
@@ -405,21 +299,15 @@ app.post('/api/notifications/schedule-test-push', authenticateNotificationReques
     res.json({ ok: true, scheduled: true, scheduledId: id });
   } catch { res.status(503).json({ ok: false, error: 'Could not persist reminder' }); }
 });
-setInterval(() => void drainNotifications().catch(console.error), 15000).unref();
+if (!process.env.VERCEL && process.env.NODE_ENV !== 'test') {
+  setInterval(() => void drainNotifications().catch(console.error), 15000).unref();
+}
 
-app.get('/api/ai/diagnostics', async (_req, res, next) => {
-  try {
-  const results = [];
-  for (const provider of PROVIDER_REGISTRY) {
-    if (process.env[provider.keyEnv] && await reserveBudget(budgetFor(provider.id, { messages: [], maxTokens: 15 }, false))) {
-      results.push(await testProvider(provider.id));
-    }
-  }
-  res.json({ providers: results });
-  } catch (error) { next(error); }
-});
+
 
 if (!isProduction) {
+  server = http.createServer(app);
+  const { createServer: createViteServer } = await import('vite');
   const vite = await createViteServer({
     root: frontendRoot,
     server: {
@@ -450,7 +338,7 @@ if (!isProduction) {
       next(error);
     }
   });
-} else {
+} else if (!process.env.VERCEL) {
   const distPath = path.join(frontendRoot, 'dist');
   app.use(express.static(distPath, {
     setHeaders(res, filePath) {
@@ -487,13 +375,13 @@ app.use((req, res) => {
 });
 
 app.use((error, _req, res, _next) => {
-  console.error(error);
-  res.status(500).json({ error: 'Server error' });
+  safeLog('error', 'unhandled_server_error', { code: error?.code || 'INTERNAL_ERROR' });
+  return sendSafeError(res, 500, 'INTERNAL_ERROR', 'Server error');
 });
 
-if (!process.env.VERCEL) {
+if (!process.env.VERCEL && process.env.NODE_ENV !== 'test' && process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const host = process.env.HOST || '0.0.0.0';
-  server.listen(port, host, () => {
+  (server ?? http.createServer(app)).listen(port, host, () => {
     console.log(`HealthGuardian app running on http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`);
   });
 }

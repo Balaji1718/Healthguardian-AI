@@ -13,6 +13,15 @@ let adminApp;
 export function getAdminApp() {
   if (adminApp) return adminApp;
 
+  const isIsolatedEmulator =
+    process.env.FIREBASE_PROJECT_ID === "demo-healthguardian-test" &&
+    Boolean(process.env.FIRESTORE_EMULATOR_HOST || process.env.FIREBASE_AUTH_EMULATOR_HOST);
+
+  if (isIsolatedEmulator) {
+    adminApp = getApps()[0] ?? initializeApp({ projectId: "demo-healthguardian-test" });
+    return adminApp;
+  }
+
   let projectId = process.env.FIREBASE_PROJECT_ID;
   let clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
   let privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
@@ -61,13 +70,19 @@ export async function sendUserPush(uid, title, body, data = {}) {
     .get();
   const preference = await getFirestore(app).collection("notificationControls").doc(uid).get();
   const preferred = preference.data()?.preferredToken;
-  const origin = process.env.APP_URL;
+  const envOrigin = process.env.APP_URL || process.env.FRONTEND_URL;
+  const origin = envOrigin ? envOrigin.replace(/\/$/, "") : null;
   const tokens = snapshot.docs.map((entry) => entry.data())
-    .filter((entry) => entry.token === preferred && (!origin || entry.origin === origin.replace(/\/$/, "")))
+    .filter((entry) => entry.token === preferred && (!origin || entry.origin === origin))
     .map((entry) => entry.token);
   if (!tokens.length) return { delivered: false, reason: "no_registered_devices" };
 
-  const appOrigin = process.env.APP_URL || "https://healthguardian-ai-1.onrender.com";
+  const vercelOrigin = process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : process.env.VERCEL_URL
+      ? `https://${process.env.VERCEL_URL}`
+      : null;
+  const appOrigin = (envOrigin || vercelOrigin || "http://localhost:3000").replace(/\/$/, "");
   const iconUrl = `${appOrigin}/pwa-192.png`;
 
   const payloadData = {

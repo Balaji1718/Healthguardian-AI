@@ -1,9 +1,20 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { CLINICAL_REVIEW_APPROVED } from "@/core/constants/health";
 import { mapHealthDataToAnatomy } from "@/features/anatomy/mapping/anatomy-mapping";
 import type { AnatomicalRegionState } from "@/features/anatomy/types";
-import { AnatomicalScene } from "@/features/anatomy/components/AnatomicalScene";
+import {
+  AccessibleAnatomyFallback,
+  AnatomyErrorBoundary,
+} from "@/features/anatomy/components/AnatomyErrorBoundary";
+import { isWebGlAvailable } from "@/features/anatomy/services/webgl";
+
+const AnatomicalScene = lazy(() =>
+  import("@/features/anatomy/components/AnatomicalScene").then((m) => ({
+    default: m.AnatomicalScene,
+  })),
+);
 import {
   Activity,
   ArrowRight,
@@ -37,15 +48,23 @@ import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { useUid } from "@/features/auth/useAuth";
 import { useAnalysis, useGoals } from "@/features/health/queries";
+import { computeEvidenceCoverage } from "@/features/health/evidenceCoverage";
 import { useAppStore } from "@/store/app";
 import { syncPatternNotifications } from "@/services/notifications/notifications";
 import { syncAdaptiveNotifications } from "@/services/notifications/adaptive";
-import { calculateAdaptiveEvidence } from "@/features/healthRisk/engine";
+import {
+  calculateAdaptiveEvidence,
+  calculateHealthScore,
+  detectPatterns,
+} from "@/features/healthRisk/engine";
 import { buildHealthContext } from "@/core/adaptive/context";
 import { toDate, deleteGoal, updateGoal } from "@/services/firebase/repositories";
 import { SCORE_BANDS, ENABLE_ADAPTIVE_V2 } from "@/core/constants/health";
 import {
   isSampleProfileActive,
+  getSampleCheckins,
+  getSampleGoals,
+  selectDashboardDemoScope,
   loadSampleHealthProfile,
   clearSampleHealthProfile,
 } from "@/services/sampleData/sampleProfile";
@@ -81,13 +100,58 @@ function Dashboard() {
   const qc = useQueryClient();
   const online = useAppStore((s) => s.online);
   const { t } = useTranslation();
-  const { checkins, verifiedResults, patterns, score, isLoading, isError, refetch } =
-    useAnalysis(uid);
-  const goals = useGoals(uid);
+  const {
+    checkins: realCheckins,
+    verifiedResults: realVerifiedResults,
+    patterns: realPatterns,
+    score: realScore,
+    isLoading,
+    isError,
+    refetch,
+  } = useAnalysis(uid);
+  const realGoals = useGoals(uid);
 
   const [loadingDemo, setLoadingDemo] = useState(false);
   const [clearingDemo, setClearingDemo] = useState(false);
+  const [demoRevision, setDemoRevision] = useState(0);
   const [selectedRegion, setSelectedRegion] = useState<AnatomicalRegionState | null>(null);
+  const webglSupported = useMemo(() => isWebGlAvailable(), []);
+  const [useAccessible2D, setUseAccessible2D] = useState(() => !webglSupported);
+
+  const isSampleActive = useMemo(() => {
+    void demoRevision;
+    return isSampleProfileActive(uid);
+  }, [uid, demoRevision]);
+
+  const demoScope = useMemo(() => {
+    void demoRevision;
+    return selectDashboardDemoScope({
+      isSampleActive,
+      sampleCheckins: getSampleCheckins(uid),
+      sampleGoals: getSampleGoals(uid),
+      realCheckins,
+      realVerifiedResults,
+      realGoals: realGoals.data ?? [],
+    });
+  }, [isSampleActive, uid, realCheckins, realVerifiedResults, realGoals.data, demoRevision]);
+
+  const checkins = demoScope.checkins;
+  const verifiedResults = demoScope.verifiedResults;
+
+  const patterns = useMemo(
+    () => (isSampleActive ? detectPatterns(checkins, []) : realPatterns),
+    [isSampleActive, checkins, realPatterns],
+  );
+
+  const score = useMemo(
+    () => (isSampleActive ? calculateHealthScore(checkins, patterns) : realScore),
+    [isSampleActive, checkins, patterns, realScore],
+  );
+
+  const goals = useMemo(() => {
+    if (!isSampleActive) return realGoals;
+    return { ...realGoals, data: demoScope.goals };
+  }, [isSampleActive, realGoals, demoScope.goals]);
 
   const regionStates = useMemo(
     () => mapHealthDataToAnatomy(checkins, verifiedResults, patterns),
@@ -106,31 +170,38 @@ function Dashboard() {
   const adaptiveEvidence = calculateAdaptiveEvidence(checkins);
   const healthContext = buildHealthContext(adaptiveEvidence);
   const adaptiveInsights = healthContext.explanationSignals;
+  const coverage = useMemo(
+    () =>
+      computeEvidenceCoverage({
+        checkins,
+        verifiedResults,
+        goals: goals.data ?? [],
+      }),
+    [checkins, verifiedResults, goals.data],
+  );
 
   useEffect(() => {
-    if (uid) {
+    if (uid && demoScope.allowNotificationSync) {
       if (patterns.length) void syncPatternNotifications(uid, patterns).catch(console.warn);
       if (checkins.length) void syncAdaptiveNotifications(uid, checkins).catch(console.warn);
     }
-  }, [uid, patterns, checkins]);
+  }, [uid, demoScope.allowNotificationSync, patterns, checkins]);
 
   const today = new Date().toDateString();
   const doneToday = checkins.some((c) => toDate(c.date)?.toDateString() === today);
   const last = checkins[0];
-  const isSampleActive = isSampleProfileActive();
 
   const handleLoadSample = async () => {
     if (!uid) return;
     setLoadingDemo(true);
     try {
       await loadSampleHealthProfile(uid);
-      await qc.invalidateQueries({ queryKey: ["analysis", uid] });
-      await qc.invalidateQueries({ queryKey: ["goals", uid] });
-      await refetch();
+      setDemoRevision((r) => r + 1);
+      await qc.invalidateQueries({ queryKey: ["demoSandbox", uid] });
       toast.success(
         t("dashboard.sampleLoaded") || "Sample health profile loaded! Explore your dashboard.",
       );
-    } catch (e) {
+    } catch {
       toast.error("Failed to load sample data. Please try again.");
     } finally {
       setLoadingDemo(false);
@@ -142,13 +213,12 @@ function Dashboard() {
     setClearingDemo(true);
     try {
       await clearSampleHealthProfile(uid);
-      await qc.invalidateQueries({ queryKey: ["analysis", uid] });
-      await qc.invalidateQueries({ queryKey: ["goals", uid] });
-      await refetch();
+      setDemoRevision((r) => r + 1);
+      await qc.invalidateQueries({ queryKey: ["demoSandbox", uid] });
       toast.success(
         t("dashboard.sampleCleared") || "Sample data cleared. Ready for your personal records!",
       );
-    } catch (e) {
+    } catch {
       toast.error("Failed to clear sample data. Please try again.");
     } finally {
       setClearingDemo(false);
@@ -156,7 +226,7 @@ function Dashboard() {
   };
 
   const handleCompleteGoal = async (goalId: string) => {
-    if (!uid) return;
+    if (!uid || isSampleActive || goalId.startsWith("demo-")) return;
     try {
       const autoRemove = window.localStorage.getItem("hg_remove_completed_goals") === "true";
       if (autoRemove) {
@@ -181,7 +251,8 @@ function Dashboard() {
   };
 
   const handleDeleteGoal = async (goalId: string) => {
-    if (!uid || !window.confirm("Delete this goal?")) return;
+    if (!uid || isSampleActive || goalId.startsWith("demo-")) return;
+    if (!window.confirm("Delete this goal?")) return;
     try {
       await deleteGoal(uid, goalId);
       await qc.invalidateQueries({ queryKey: ["goals", uid] });
@@ -192,7 +263,16 @@ function Dashboard() {
   };
 
   if (isLoading) return <LoadingState label={t("common.loading")} />;
-  if (isError) return <ErrorState onRetry={() => void refetch()} />;
+  if (!isSampleActive && (isError || realGoals.isError)) {
+    return (
+      <ErrorState
+        onRetry={() => {
+          void refetch();
+          void realGoals.refetch();
+        }}
+      />
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -240,8 +320,44 @@ function Dashboard() {
         }
       />
 
+      {/* Truthful Evidence Coverage Summary (GAP-016) */}
+      <section className="surface rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-foreground">
+            {t("dashboardUi.coverageTitle")}
+          </h2>
+          <Badge variant={coverage.coverageLevel === "insufficient" ? "outline" : "secondary"}>
+            {coverage.label}
+          </Badge>
+        </div>
+        <p className="text-xs text-muted-foreground">{coverage.summary}</p>
+        <div className="grid grid-cols-3 gap-3 text-center">
+          <div className="rounded-xl border bg-background/60 p-2.5">
+            <p className="text-base font-bold">{coverage.distinctDays30d} / 30</p>
+            <p className="text-[11px] text-muted-foreground">Days logged (30d)</p>
+          </div>
+          <div className="rounded-xl border bg-background/60 p-2.5">
+            <p className="text-base font-bold">{coverage.verifiedLabsCount}</p>
+            <p className="text-[11px] text-muted-foreground">Verified labs</p>
+          </div>
+          <div className="rounded-xl border bg-background/60 p-2.5">
+            <p className="text-base font-bold">{coverage.activeRoutinesCount}</p>
+            <p className="text-[11px] text-muted-foreground">Active routines</p>
+          </div>
+        </div>
+      </section>
+
       {/* 3D Anatomical Health Map Hero Section */}
       <section className="space-y-2.5">
+        {!CLINICAL_REVIEW_APPROVED && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200"
+          >
+            {t("dashboardUi.oadGateNotice")}
+          </div>
+        )}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 px-0.5">
           <div className="space-y-0.5">
             <h2 className="text-sm sm:text-base font-bold text-foreground flex items-center gap-2">
@@ -253,20 +369,60 @@ function Dashboard() {
                 "Your recorded health information mapped directly to human anatomy."}
             </p>
           </div>
-          <span className="text-[11px] text-muted-foreground font-medium hidden sm:inline-block">
-            {t("dashboard.anatomy.interactionHint") ||
-              "Rotate • Zoom • Select an anatomical region for available health information"}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-muted-foreground font-medium hidden sm:inline-block">
+              {t("dashboard.anatomy.interactionHint") ||
+                "Rotate • Zoom • Select an anatomical region for available health information"}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setUseAccessible2D((v) => !v)}
+              className="h-7 text-xs"
+            >
+              {useAccessible2D ? t("anatomyFallback.toggleTo3D") : t("anatomyFallback.toggleTo2D")}
+            </Button>
+          </div>
         </div>
 
         {/* Dominant 3D Anatomical Health Map Viewport */}
         <div className="w-full rounded-3xl overflow-hidden border border-border/70 bg-gradient-to-b from-card/80 via-background to-card/60 shadow-xl relative min-h-[320px] sm:min-h-[420px] lg:min-h-[560px]">
-          <AnatomicalScene
-            regionStates={regionStates}
-            selectedRegion={selectedRegion}
-            onSelectRegion={setSelectedRegion}
-            className="w-full h-[65dvh] min-h-[320px] max-h-[700px] sm:min-h-[420px] lg:min-h-[560px]"
-          />
+          {useAccessible2D ? (
+            <AccessibleAnatomyFallback
+              regionStates={regionStates}
+              selectedRegion={selectedRegion}
+              onSelectRegion={setSelectedRegion}
+              webglUnavailable={!webglSupported}
+            />
+          ) : (
+            <AnatomyErrorBoundary
+              fallback={
+                <AccessibleAnatomyFallback
+                  regionStates={regionStates}
+                  selectedRegion={selectedRegion}
+                  onSelectRegion={setSelectedRegion}
+                  webglUnavailable
+                />
+              }
+            >
+              <Suspense
+                fallback={
+                  <div className="w-full h-[65dvh] min-h-[320px] max-h-[700px] sm:min-h-[420px] lg:min-h-[560px] flex items-center justify-center text-xs text-muted-foreground">
+                    <Loader2 className="size-5 animate-spin mr-2" />
+                    Loading 3D view…
+                  </div>
+                }
+              >
+                <AnatomicalScene
+                  regionStates={regionStates}
+                  selectedRegion={selectedRegion}
+                  onSelectRegion={setSelectedRegion}
+                  className="w-full h-[65dvh] min-h-[320px] max-h-[700px] sm:min-h-[420px] lg:min-h-[560px]"
+                />
+              </Suspense>
+            </AnatomyErrorBoundary>
+          )}
         </div>
       </section>
 

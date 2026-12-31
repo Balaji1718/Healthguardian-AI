@@ -21,6 +21,7 @@ export interface Profile {
   heightCm?: number | null | undefined;
   preferredLanguage: string;
   timezone: string;
+  trustedDeviceDefault?: boolean | undefined;
   createdAt?: TS | undefined;
   updatedAt?: TS | undefined;
 }
@@ -61,26 +62,85 @@ export interface HealthObservation {
   userConfirmed?: boolean | undefined;
 }
 
+export type TrackerValueKind =
+  "number" | "duration" | "boolean" | "rating" | "categorical" | "text";
+
+export interface TrackerDefinition {
+  id?: string | undefined;
+  trackerId: string;
+  label: string;
+  description?: string | null | undefined;
+  currentVersion: number;
+  isStandard?: boolean | undefined;
+  isSensitive?: boolean | undefined;
+  visible: boolean;
+  archived: boolean;
+  schemaVersion?: number | undefined;
+  dataGeneration?: number | undefined;
+  createdAt?: TS | undefined;
+  updatedAt?: TS | undefined;
+}
+
+export interface TrackerVersion {
+  id?: string | undefined;
+  version: number;
+  valueKind: TrackerValueKind;
+  unit?: string | null | undefined;
+  scaleMin?: number | null | undefined;
+  scaleMax?: number | null | undefined;
+  categories?: string[] | null | undefined;
+  allowMultiplePerDay?: boolean | undefined;
+  schemaVersion?: number | undefined;
+  dataGeneration?: number | undefined;
+  createdAt?: TS | undefined;
+}
+
+export interface TrackerDefinitionWithVersion {
+  definition: TrackerDefinition;
+  activeVersion: TrackerVersion;
+}
+
+export interface CustomTrackerValueEntry {
+  valueKind: TrackerValueKind;
+  definitionVersion: number;
+  numericValue?: number | null | undefined;
+  booleanValue?: boolean | null | undefined;
+  valueText?: string | null | undefined;
+  unit?: string | null | undefined;
+  updatedAt?: string | undefined;
+}
+
+export interface FieldProvenanceEntry {
+  source: string;
+  verificationStatus: string;
+  updatedAt: string;
+}
+
 export interface DailyCheckin {
   id?: string | undefined;
   date: TS;
+  dateCivil?: string | undefined;
+  recordedTimezone?: string | undefined;
+  occurrenceId?: string | undefined;
+  fieldProvenance?: Record<string, FieldProvenanceEntry> | undefined;
+  customValues?: Record<string, CustomTrackerValueEntry | null> | undefined;
   sleepHours?: number | null | undefined;
   waterGlasses?: number | null | undefined;
   exerciseMinutes?: number | null | undefined;
-  exerciseType?: string | undefined;
-  foodQuality?: string | undefined;
+  exerciseType?: string | null | undefined;
+  foodQuality?: string | null | undefined;
   weightKg?: number | null | undefined;
-  symptoms: string[];
-  wellbeing?: string | undefined;
+  symptoms?: string[] | null | undefined;
+  wellbeing?: string | null | undefined;
   systolicBP?: number | null | undefined;
   diastolicBP?: number | null | undefined;
   bloodGlucose?: number | null | undefined;
-  bloodGlucoseUnit?: string | undefined;
-  glucoseContext?: "fasting" | "nonfasting" | "unknown" | undefined;
+  bloodGlucoseUnit?: string | null | undefined;
+  glucoseContext?: "fasting" | "nonfasting" | "unknown" | null | undefined;
   interpretationSource?: { provider: string; model: string; version: number } | null | undefined;
-  notes?: string | undefined;
+  notes?: string | null | undefined;
   observations?: HealthObservation[] | undefined;
-  tags?: string[] | undefined;
+  tags?: string[] | null | undefined;
   source?: CheckinSource | undefined;
   verificationStatus?: CheckinVerificationStatus | undefined;
   createdAt?: TS | undefined;
@@ -174,18 +234,61 @@ export interface RiskAssessment {
   createdAt?: TS | undefined;
 }
 
+export type GoalTargetKind = "completion" | "count" | "duration" | "quantity" | "reading";
+export type GoalFrequency = "daily" | "weekdays" | "weekly" | "monthly" | "once";
+export type GoalComparator = "at_least" | "at_most" | "exact";
+export type GoalStatus = "active" | "paused" | "completed" | "archived";
+
+export interface GoalScheduleVersion {
+  id?: string | undefined;
+  version: number;
+  effectiveFrom: string;
+  frequency: GoalFrequency;
+  weekdays?: number[] | null | undefined;
+  targetValue?: number | null | undefined;
+  unit?: string | null | undefined;
+  comparator?: GoalComparator | undefined;
+  schemaVersion?: number | undefined;
+  dataGeneration?: number | undefined;
+  createdAt?: TS | undefined;
+}
+
+export interface GoalPeriodLogEntry {
+  state: "completed" | "skipped" | "paused" | "missed";
+  value?: number | null | undefined;
+  note?: string | undefined;
+  updatedAt: string;
+}
+
+export interface GoalPeriodLog {
+  id?: string | undefined;
+  monthKey: string;
+  entries: Record<string, GoalPeriodLogEntry>;
+  schemaVersion?: number | undefined;
+  dataGeneration?: number | undefined;
+  updatedAt?: TS | undefined;
+}
+
 export interface Goal {
   id?: string | undefined;
   goalType: string;
   title: string;
   description?: string | undefined;
+  targetKind?: GoalTargetKind | undefined;
+  currentVersion?: number | undefined;
   targetValue?: number | null | undefined;
   unit?: string | undefined;
   frequency: string;
-  startDate: TS;
+  comparator?: GoalComparator | undefined;
+  weekdays?: number[] | null | undefined;
+  startDate: TS | string;
+  endDate?: string | null | undefined;
   targetDate?: TS | undefined;
-  status: "active" | "completed" | "paused" | "cancelled";
+  status: GoalStatus | "cancelled";
   progressValue: number;
+  lastEvaluatedAt?: TS | string | undefined;
+  schemaVersion?: number | undefined;
+  dataGeneration?: number | undefined;
   createdAt?: TS | undefined;
   updatedAt?: TS | undefined;
 }
@@ -207,8 +310,11 @@ export interface AppNotification {
 export interface AgentSession {
   id?: string | undefined;
   title: string;
-  userIntent: string;
-  status: "active" | "completed" | "failed" | "cancelled";
+  isTemporary?: boolean | undefined;
+  messageCount?: number | undefined;
+  expiresAt?: TS | undefined;
+  userIntent?: string | undefined;
+  status?: "active" | "completed" | "failed" | "cancelled" | undefined;
   contextSummary?: string | undefined;
   startedAt?: TS | undefined;
   lastActivityAt?: TS | undefined;

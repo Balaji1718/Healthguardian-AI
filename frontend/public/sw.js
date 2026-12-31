@@ -13,14 +13,14 @@ firebase.initializeApp({
 
 const messaging = firebase.messaging();
 
-// Notification payloads are displayed once by Firebase. Data-only messages use this handler.
+// Notification payloads are displayed once by Firebase. Data-only messages use strictly generic non-PHI copy.
 messaging.onBackgroundMessage((payload) => {
   if (payload.notification) return;
-  return self.registration.showNotification(payload.data?.title || "HealthGuardian AI", {
-    body: payload.data?.body || "Open HealthGuardian to review your update.",
+  return self.registration.showNotification("HealthGuardian Reminder", {
+    body: "Open HealthGuardian to view your update.",
     icon: "/pwa-192.png",
     tag: payload.data?.eventId || "healthguardian-update",
-    data: { url: payload.data?.url || "/app/notifications" },
+    data: { url: "/app/notifications" },
   });
 });
 

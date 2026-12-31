@@ -21,7 +21,7 @@ export function calculatePersonalBaseline(
 ): AdaptiveMetricEvidence {
   const ordered = asc(checkins);
   const values = ordered
-    .map((c) => metric === "bloodGlucose" ? glucoseMgDl(c) : c[metric])
+    .map((c) => (metric === "bloodGlucose" ? glucoseMgDl(c) : c[metric]))
     .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
 
   const minReq = ADAPTIVE_CONFIG.minEvidence[metric];

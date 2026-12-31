@@ -1,5 +1,6 @@
 import { pushNotification } from "@/services/notifications/notifications";
-import { ALGORITHM_VERSION } from "@/core/constants/health";
+import { ALGORITHM_VERSION, CLINICAL_REVIEW_APPROVED } from "@/core/constants/health";
+import { todayCivilInTimezone } from "@/core/validation/schemas";
 import {
   buildAssessments,
   calculateAdaptiveEvidence,
@@ -23,6 +24,7 @@ import {
   listHealthRecords,
   listNotifications,
   listResults,
+  listTrackerDefinitions,
   listVerifiedResults,
   listAllVerifiedResults,
   toDate,
@@ -31,6 +33,7 @@ import {
 export interface ToolContext {
   uid: string;
   operationId?: string;
+  webSearchEnabled?: boolean;
 }
 
 export interface ToolResult {
@@ -159,13 +162,21 @@ export const TOOLS: ToolDefinition[] = [
     authorizationRequired: true,
     async run({ uid }, args) {
       const metric = str(args["metric"]);
-      const records = await listHealthRecords(
-        uid,
-        metric || undefined,
-        Math.min(200, num(args["limit"], 60)),
+      const [records, trackerDefs] = await Promise.all([
+        listHealthRecords(uid, metric || undefined, Math.min(200, num(args["limit"], 60))),
+        listTrackerDefinitions(uid).catch(() => []),
+      ]);
+      const sensitiveMetrics = new Set(
+        trackerDefs
+          .filter((t) => t.definition.isSensitive)
+          .map((t) => `custom:${t.definition.trackerId}`),
       );
       const data = records
-        .filter((r) => r.sourceType !== "medical_report" || r.userVerified === true)
+        .filter(
+          (r) =>
+            !sensitiveMetrics.has(r.metric) &&
+            (r.sourceType !== "medical_report" || r.userVerified === true),
+        )
         .map((r) => ({
           metric: r.metric,
           value: r.numericValue ?? r.valueText ?? null,
@@ -328,6 +339,15 @@ export const TOOLS: ToolDefinition[] = [
     readOrWrite: "read",
     authorizationRequired: true,
     async run({ uid }) {
+      if (!CLINICAL_REVIEW_APPROVED) {
+        return {
+          ok: true,
+          data: [],
+          disabledBySafetyGate: true,
+          summary:
+            "Clinical pattern detection is disabled pending qualified medical review (OAD-005).",
+        };
+      }
       const checkins = await listCheckins(uid, 60);
       const verifiedResults = await listAllVerifiedResults(uid, 100);
       const patterns = detectPatterns(checkins, verifiedResults);
@@ -347,6 +367,19 @@ export const TOOLS: ToolDefinition[] = [
     readOrWrite: "read",
     authorizationRequired: true,
     async run({ uid }) {
+      if (!CLINICAL_REVIEW_APPROVED) {
+        return {
+          ok: true,
+          data: {
+            score: null,
+            assessments: [],
+            disabledBySafetyGate: true,
+            algorithmVersion: ALGORITHM_VERSION,
+          },
+          disabledBySafetyGate: true,
+          summary: "Clinical risk scoring is disabled pending qualified medical review (OAD-005).",
+        };
+      }
       const checkins = await listCheckins(uid, 60);
       const verifiedResults = await listAllVerifiedResults(uid, 100);
       const patterns = detectPatterns(checkins, verifiedResults);
@@ -395,18 +428,31 @@ export const TOOLS: ToolDefinition[] = [
       const title = str(args["title"]);
       if (!title)
         return { ok: false, data: null, summary: "A goal title is required.", error: "bad_args" };
-      const goal: Goal = {
-        goalType: str(args["goalType"]) || "custom",
-        title,
-        description: str(args["description"]),
-        targetValue: typeof args["targetValue"] === "number" ? args["targetValue"] : null,
-        unit: str(args["unit"]),
-        frequency: str(args["frequency"]) || "daily",
-        startDate: new Date(),
-        status: "active",
-        progressValue: 0,
-      };
-      const id = await createGoal(uid, goal, operationId);
+      const freqRaw = str(args["frequency"]) || "daily";
+      const frequency =
+        freqRaw === "weekdays" ||
+        freqRaw === "weekly" ||
+        freqRaw === "monthly" ||
+        freqRaw === "once"
+          ? freqRaw
+          : "daily";
+      const targetValue =
+        typeof args["targetValue"] === "number" && args["targetValue"] > 0
+          ? args["targetValue"]
+          : 1;
+      const id = await createGoal(
+        uid,
+        {
+          goalType: str(args["goalType"]) || "custom",
+          title,
+          targetKind: "count",
+          targetValue,
+          unit: str(args["unit"]) || undefined,
+          frequency,
+          startDate: todayCivilInTimezone(),
+        },
+        operationId,
+      );
       return { ok: true, data: { id }, summary: `Goal "${title}" created.` };
     },
   },
@@ -417,6 +463,13 @@ export const TOOLS: ToolDefinition[] = [
     readOrWrite: "read",
     authorizationRequired: true,
     async run({ uid }) {
+      if (!CLINICAL_REVIEW_APPROVED) {
+        return {
+          ok: true,
+          data: { disabledBySafetyGate: true, gate: "OAD-005", suggestion: null },
+          summary: "Specialist guidance is disabled pending qualified medical review (OAD-005).",
+        };
+      }
       const checkins = await listCheckins(uid, 60);
       const patterns = detectPatterns(checkins);
       const suggestion = suggestSpecialty(patterns);
@@ -487,19 +540,19 @@ export const TOOLS: ToolDefinition[] = [
     requiresConfirmation: true,
     authorizationRequired: true,
     async run({ uid, operationId }, args) {
-      const reason = str(args["reason"]);
-      if (!reason)
+      const subject = str(args["subject"]) || str(args["reason"]);
+      if (!subject)
         return { ok: false, data: null, summary: "A reason is required.", error: "bad_args" };
+      const category = str(args["category"]) || str(args["type"]) || "accountability";
+      const message = str(args["message"]) || subject;
       const id = await createSupportRequest(
         uid,
         {
-          type: str(args["type"]) || "accountability",
-          reason,
-          message: str(args["message"]),
+          type: category,
+          reason: subject,
+          message,
           status: "open",
-          priority: (["low", "normal", "high"].includes(str(args["priority"]))
-            ? str(args["priority"])
-            : "normal") as "low" | "normal" | "high",
+          priority: "normal",
         },
         operationId,
       );
@@ -514,7 +567,15 @@ export const TOOLS: ToolDefinition[] = [
     readOrWrite: "read",
     authorizationRequired: true,
     requiresConfirmation: false,
-    async run(_ctx, args) {
+    async run(ctx, args) {
+      if (!ctx.webSearchEnabled) {
+        return {
+          ok: false,
+          data: null,
+          summary: "Web search is disabled unless explicitly enabled by the user.",
+          error: "WEB_SEARCH_DISABLED",
+        };
+      }
       const query = str(args["query"]).trim();
       if (!query)
         return { ok: false, data: null, summary: "A search query is required.", error: "bad_args" };

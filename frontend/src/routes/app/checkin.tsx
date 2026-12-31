@@ -7,7 +7,14 @@ import { toast } from "sonner";
 import { PageHeader } from "@/components/layout/AppShell";
 import { Disclaimer, OfflineNotice } from "@/components/common/States";
 import { Button } from "@/components/ui/button";
-import { checkinSchema } from "@/core/validation/schemas";
+import {
+  checkinSchema,
+  isFutureCivilDate,
+  isValidCivilDate,
+  todayCivilInTimezone,
+  validateCustomTrackerValue,
+} from "@/core/validation/schemas";
+import { useTrackerDefinitions } from "@/features/health/queries";
 import { checkinIdForDate, getCheckin, submitCheckin } from "@/services/firebase/repositories";
 import { useUid } from "@/features/auth/useAuth";
 import { useAppStore } from "@/store/app";
@@ -22,9 +29,12 @@ import { ConnectedFolderPanel } from "@/features/checkin/ConnectedFolderPanel";
 import { runOcr } from "@/services/ocr/ocr";
 import { validateFile } from "@/services/localStorage/documents";
 import { translate, useTranslation } from "@/locales/i18n";
-import type { CheckinSource, DailyCheckin } from "@/models";
+import { evaluateEmergencyGate } from "@/core/emergency";
+import type { CheckinSource, CustomTrackerValueEntry, DailyCheckin } from "@/models";
 
 export const Route = createFileRoute("/app/checkin")({
+  validateSearch: (search: Record<string, unknown>): { date?: string } =>
+    typeof search["date"] === "string" ? { date: search["date"] } : {},
   component: Checkin,
   head: () => ({
     meta: [
@@ -62,14 +72,23 @@ const EMPTY: FormState = {
 function Checkin() {
   const uid = useUid();
   const navigate = useNavigate();
+  const { date: searchDate } = Route.useSearch();
   const qc = useQueryClient();
   const online = useAppStore((s) => s.online);
   const { t, language } = useTranslation();
 
+  const hasValidSearchDate = Boolean(
+    searchDate && isValidCivilDate(searchDate) && !isFutureCivilDate(searchDate),
+  );
   // Check-in workspace: "composer" | "review"
-  const [mode, setMode] = useState<"composer" | "review">("composer");
+  const [mode, setMode] = useState<"composer" | "review">(() =>
+    hasValidSearchDate ? "review" : "composer",
+  );
   const [activeSource, setActiveSource] = useState<CheckinSource>("conversational");
-  const [date, setDate] = useState(() => checkinIdForDate(new Date()));
+  const [date, setDate] = useState(() =>
+    hasValidSearchDate && searchDate ? searchDate : checkinIdForDate(new Date()),
+  );
+  const [reviewResetVersion, setReviewResetVersion] = useState(0);
   const [glucoseContext, setGlucoseContext] =
     useState<NonNullable<DailyCheckin["glucoseContext"]>>("unknown");
   const [interpretationSource, setInterpretationSource] =
@@ -80,7 +99,14 @@ function Checkin() {
   const [symptoms, setSymptoms] = useState<string[]>([]);
   const [observations, setObservations] = useState<DailyCheckin["observations"]>([]);
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [customInputs, setCustomInputs] = useState<Record<string, string | boolean>>({});
+  const [customClears, setCustomClears] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
+
+  const { data: customTrackers = [] } = useTrackerDefinitions(uid);
+  const visibleTrackers = customTrackers.filter(
+    (tr) => tr.definition.visible && !tr.definition.archived,
+  );
 
   // Extraction & safety warning state
   const [extracting, setExtracting] = useState(false);
@@ -99,10 +125,56 @@ function Checkin() {
     HealthInterpretationResult | undefined
   >();
 
+  const resetCaptureStateForDate = (nextDate: string) => {
+    captureVersion.current++;
+    captureDate.current = "";
+    setDate(nextDate);
+    setForm(EMPTY);
+    setSelectedTags([]);
+    setSymptoms([]);
+    setObservations([]);
+    setGlucoseContext("unknown");
+    setSourceDoc(undefined);
+    setFieldConfidenceMap({});
+    setRawInputUtterance("");
+    setAmbiguityWarning(null);
+    setAmbiguityReasonsList([]);
+    setInterpretationSource(null);
+    setInterpretationResult(undefined);
+    setAnalysisResult(undefined);
+    setCustomInputs({});
+    setCustomClears({});
+    setReviewResetVersion((v) => v + 1);
+  };
+
+  useEffect(() => {
+    if (!searchDate) return;
+    if (isValidCivilDate(searchDate) && !isFutureCivilDate(searchDate)) {
+      if (searchDate !== date) {
+        resetCaptureStateForDate(searchDate);
+      }
+      setMode("review");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchDate]);
+
+  const handleDateChange = (nextDate: string) => {
+    if (!isValidCivilDate(nextDate)) {
+      toast.error("Enter a valid calendar date (YYYY-MM-DD).");
+      return;
+    }
+    if (isFutureCivilDate(nextDate)) {
+      toast.error("Future-dated health observations are not allowed.");
+      return;
+    }
+    resetCaptureStateForDate(nextDate);
+  };
+
   // Pre-fill when an entry already exists for the chosen date
   useEffect(() => {
     if (!uid) return;
     if (captureDate.current === date) return;
+    if (!isValidCivilDate(date) || isFutureCivilDate(date)) return;
     const version = captureVersion.current;
     let cancelled = false;
     void (async () => {
@@ -129,6 +201,20 @@ function Checkin() {
       setSymptoms(existing.symptoms ?? []);
       setSelectedTags(existing.tags ?? []);
       setObservations(existing.observations ?? []);
+      if (existing.customValues && typeof existing.customValues === "object") {
+        const loaded: Record<string, string | boolean> = {};
+        for (const [tId, entry] of Object.entries(existing.customValues)) {
+          if (!entry) continue;
+          if (entry.booleanValue != null) loaded[tId] = entry.booleanValue;
+          else if (entry.numericValue != null) loaded[tId] = String(entry.numericValue);
+          else if (entry.valueText != null) loaded[tId] = entry.valueText;
+        }
+        setCustomInputs(loaded);
+      } else {
+        setCustomInputs({});
+      }
+      setCustomClears({});
+      setReviewResetVersion((v) => v + 1);
     })().catch(() => {
       if (!cancelled && captureVersion.current === version)
         toast.error(translate(language, "common.error"));
@@ -150,16 +236,16 @@ function Checkin() {
     const d = parsed.data;
 
     return {
-      sleepHours: d.sleepHours,
-      waterGlasses: d.waterGlasses,
-      exerciseMinutes: d.exerciseMinutes,
+      sleepHours: d.sleepHours ?? undefined,
+      waterGlasses: d.waterGlasses ?? undefined,
+      exerciseMinutes: d.exerciseMinutes ?? undefined,
       exerciseType: form["exerciseType"] || undefined,
       foodQuality: form["foodQuality"] || undefined,
-      weightKg: d.weightKg,
+      weightKg: d.weightKg ?? undefined,
       wellbeing: form["wellbeing"] || undefined,
-      systolicBP: d.systolicBP,
-      diastolicBP: d.diastolicBP,
-      bloodGlucose: d.bloodGlucose,
+      systolicBP: d.systolicBP ?? undefined,
+      diastolicBP: d.diastolicBP ?? undefined,
+      bloodGlucose: d.bloodGlucose ?? undefined,
       bloodGlucoseUnit: d.bloodGlucose != null ? form["bloodGlucoseUnit"] : undefined,
       notes: form["notes"] || undefined,
       observations,
@@ -181,6 +267,15 @@ function Checkin() {
     const cleanText = text.trim();
     if (!cleanText) {
       toast.error("Please provide your check-in description first.");
+      return;
+    }
+
+    // Synchronous pre-network offline emergency gate (GAP-018)
+    const gateLang = lang === "ta" || lang === "hi" ? lang : "en";
+    const offlineGate = evaluateEmergencyGate({ text: cleanText, language: gateLang });
+    if (offlineGate.triggered) {
+      setEmergencyWarning(offlineGate.urgentMessage);
+      toast.error("Immediate medical attention recommended. Check emergency instructions.");
       return;
     }
 
@@ -258,15 +353,15 @@ function Checkin() {
         })),
       );
 
-      if (extracted.tags && Array.isArray(extracted.tags)) {
-        setSelectedTags(extracted.tags);
-      }
-      if (extracted.symptoms && Array.isArray(extracted.symptoms)) {
-        setSymptoms(extracted.symptoms);
-      }
+      setSelectedTags(Array.isArray(extracted.tags) ? extracted.tags : []);
+      setSymptoms(Array.isArray(extracted.symptoms) ? extracted.symptoms : []);
       if (extracted.date) {
-        captureDate.current = extracted.date;
-        setDate(extracted.date);
+        if (isValidCivilDate(extracted.date) && !isFutureCivilDate(extracted.date)) {
+          captureDate.current = extracted.date;
+          setDate(extracted.date);
+        } else {
+          toast.warning("Extracted date was invalid or in the future; keeping current date.");
+        }
       }
 
       if (extracted.fieldConfidence) {
@@ -287,6 +382,7 @@ function Checkin() {
       }
 
       setActiveSource(src);
+      setReviewResetVersion((v) => v + 1);
       setMode("review");
       toast.success("Check-in extracted. Please review and confirm your values.");
     } catch {
@@ -334,32 +430,81 @@ function Checkin() {
     setForm((prev) => ({ ...prev, [field]: value }));
   };
 
+  const buildCustomValuesPatch = ():
+    | { ok: true; patch: Record<string, CustomTrackerValueEntry | null> }
+    | { ok: false; error: string } => {
+    const patch: Record<string, CustomTrackerValueEntry | null> = {};
+    for (const { definition, activeVersion } of visibleTrackers) {
+      const id = definition.trackerId;
+      if (customClears[id]) {
+        patch[id] = null;
+        continue;
+      }
+      const raw = customInputs[id];
+      if (raw === undefined || raw === "") continue;
+      const normalizedRaw =
+        activeVersion.valueKind === "number" ||
+        activeVersion.valueKind === "duration" ||
+        activeVersion.valueKind === "rating"
+          ? Number(raw)
+          : raw;
+      const res = validateCustomTrackerValue(activeVersion, normalizedRaw);
+      if (!res.ok) {
+        return { ok: false, error: `${definition.label}: ${res.error}` };
+      }
+      patch[id] = res.entry;
+    }
+    return { ok: true, patch };
+  };
+
   // Confirm and save checkin to Firestore with full cross-screen reactive invalidation
   const handleConfirmSave = async (includedData?: Partial<DailyCheckin>) => {
     if (!uid || busy) return;
     setBusy(true);
 
     try {
+      const customCheck = buildCustomValuesPatch();
+      if (!customCheck.ok) {
+        toast.error(customCheck.error);
+        return;
+      }
+      const hasCustom = Object.keys(customCheck.patch).length > 0;
       const fallbackData = getParsedData();
       const dataToSave = includedData || fallbackData;
-      if (!dataToSave || Object.keys(dataToSave).length === 0) {
+      if ((!dataToSave || Object.keys(dataToSave).length === 0) && !hasCustom) {
         toast.error("No valid check-in data to save. Please review your entries.");
         return;
       }
 
-      const validation = checkinSchema.safeParse(dataToSave);
+      const validation = checkinSchema.safeParse({ ...(dataToSave || {}), dateCivil: date });
       if (!validation.success) {
         const issue = validation.error.issues[0];
         toast.error(issue ? issue.path.join(".") + " — " + issue.message : t("common.error"));
         return;
       }
+      const normalized = validation.data;
+
+      // Synchronous offline emergency gate on manual check-in & review paths (GAP-018)
+      const safeLang = language === "ta" || language === "hi" ? language : "en";
+      const manualGate = evaluateEmergencyGate({
+        text: normalized.notes,
+        symptoms: normalized.symptoms,
+        latestCheckin: normalized,
+        language: safeLang,
+      });
+      if (manualGate.triggered) {
+        setEmergencyWarning(manualGate.urgentMessage);
+        toast.error("Immediate medical attention recommended. Check emergency instructions.");
+      }
       await submitCheckin(
         uid,
         new Date(`${date}T00:00:00`),
         {
-          ...dataToSave,
+          ...normalized,
+          dateCivil: date,
+          ...(hasCustom ? { customValues: customCheck.patch } : {}),
           interpretationSource: interpretationSource ?? null,
-          observations: dataToSave.observations?.map((o) => ({
+          observations: dataToSave?.observations?.map((o) => ({
             ...Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)),
             category: o.category,
             label: o.label,
@@ -367,7 +512,7 @@ function Checkin() {
             sourceText: o.sourceText,
             userConfirmed: true,
           })),
-          ...(dataToSave.bloodGlucose != null ? { glucoseContext } : {}),
+          ...(normalized.bloodGlucose != null ? { glucoseContext } : {}),
           source: activeSource,
           verificationStatus: "user_verified",
         },
@@ -375,7 +520,9 @@ function Checkin() {
       );
       if (useAppStore.getState().user?.uid !== uid) return;
       refreshReadings(qc, uid);
-      await navigate({ to: "/app/dashboard" });
+      if (!manualGate.triggered) {
+        await navigate({ to: "/app/dashboard" });
+      }
     } catch (err) {
       console.error("Failed to save check-in:", err);
       toast.error("Could not save your check-in. Please try again.");
@@ -395,22 +542,39 @@ function Checkin() {
           description={mode === "review" ? t("checkin.reviewSubtitle") : t("checkin.subtitle")}
         />
 
-        {mode !== "composer" && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setMode("composer")}
-            className="text-xs h-8 touch-press"
-          >
-            ← {t("checkin.backToQuick")}
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span>{t("history.tableDate")}</span>
+            <input
+              type="date"
+              aria-label="Check-in date"
+              max={todayCivilInTimezone()}
+              value={date}
+              onChange={(e) => handleDateChange(e.target.value)}
+              disabled={extracting || busy}
+              className="h-8 rounded-md border bg-background px-2 text-xs text-foreground"
+            />
+          </label>
+          {mode !== "composer" && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setMode("composer")}
+              className="text-xs h-8 touch-press"
+            >
+              ← {t("checkin.backToQuick")}
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Emergency Safety Banner */}
       {emergencyWarning && (
-        <div className="flex items-start gap-3 p-4 rounded-2xl bg-destructive/10 border-2 border-destructive text-destructive animate-pulse">
+        <div
+          role="alert"
+          className="flex items-start gap-3 p-4 rounded-2xl bg-destructive/10 border-2 border-destructive text-destructive animate-pulse"
+        >
           <AlertTriangle className="size-5 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <h3 className="font-bold text-sm">{t("emergency.warningTitle")}</h3>
@@ -431,6 +595,24 @@ function Checkin() {
         </div>
       )}
 
+      {/* OAD-004 Deterministic Local Mode Disclosure */}
+      {(mode === "composer" || interpretationSource?.provider === "local") && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-start gap-2.5 p-3 rounded-xl bg-muted/50 border text-xs text-muted-foreground"
+        >
+          <Sparkles className="size-4 shrink-0 mt-0.5 text-primary" />
+          <div className="space-y-0.5">
+            <span className="font-semibold text-foreground block">
+              {t("aiQualification.localModeTitle")}
+            </span>
+            <p className="leading-relaxed">{t("aiQualification.localModeBanner")}</p>
+            <p className="leading-relaxed text-[11px]">{t("aiQualification.privacyGuarantee")}</p>
+          </div>
+        </div>
+      )}
+
       {/* ========================================================================= */}
       {/* 1. UNIFIED COMPACT COMPOSER WORKSPACE (PRIMARY MODE)                      */}
       {/* ========================================================================= */}
@@ -441,24 +623,28 @@ function Checkin() {
             variant="outline"
             disabled={extracting || busy}
             onClick={() => {
-              // Open a fresh partial entry, never reuse an earlier extraction or attribution.
-              captureVersion.current++;
               const today = checkinIdForDate(new Date());
-              captureDate.current = today;
-              setDate(today);
-              setForm(EMPTY);
-              setSelectedTags([]);
-              setSymptoms([]);
-              setObservations([]);
-              setGlucoseContext("unknown");
-              setSourceDoc(undefined);
-              setFieldConfidenceMap({});
-              setRawInputUtterance("");
-              setAmbiguityWarning(null);
-              setAmbiguityReasonsList([]);
-              setInterpretationSource(null);
-              setInterpretationResult(undefined);
-              setAnalysisResult(undefined);
+              if (date === today) {
+                // Open a fresh partial entry for today, never reuse an earlier extraction or attribution.
+                captureVersion.current++;
+                captureDate.current = today;
+                setForm(EMPTY);
+                setSelectedTags([]);
+                setSymptoms([]);
+                setObservations([]);
+                setGlucoseContext("unknown");
+                setSourceDoc(undefined);
+                setFieldConfidenceMap({});
+                setRawInputUtterance("");
+                setAmbiguityWarning(null);
+                setAmbiguityReasonsList([]);
+                setInterpretationSource(null);
+                setInterpretationResult(undefined);
+                setAnalysisResult(undefined);
+                setCustomInputs({});
+                setCustomClears({});
+              }
+              setReviewResetVersion((v) => v + 1);
               setActiveSource("quick_checkin");
               setMode("review");
             }}
@@ -535,6 +721,106 @@ function Checkin() {
           </select>
         </label>
       )}
+      {mode === "review" && visibleTrackers.length > 0 && (
+        <section className="surface rounded-2xl border p-4 space-y-3 max-w-xl mx-auto">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold">Personal Custom Trackers</h3>
+            <span className="text-[11px] text-muted-foreground">Private configurable fields</span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {visibleTrackers.map(({ definition, activeVersion }) => {
+              const id = definition.trackerId;
+              const isCleared = Boolean(customClears[id]);
+              const val = customInputs[id];
+              return (
+                <div key={id} className="rounded-xl border p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium">
+                      {definition.label}
+                      {activeVersion.unit ? ` (${activeVersion.unit})` : ""}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCustomClears((prev) => ({ ...prev, [id]: !prev[id] }))}
+                      className={`text-[11px] underline ${
+                        isCleared ? "text-destructive font-semibold" : "text-muted-foreground"
+                      }`}
+                    >
+                      {isCleared ? "Undo clear" : "Clear"}
+                    </button>
+                  </div>
+                  {!isCleared && activeVersion.valueKind === "boolean" && (
+                    <div className="flex gap-2">
+                      {[true, false].map((b) => (
+                        <Button
+                          key={String(b)}
+                          type="button"
+                          size="sm"
+                          variant={val === b ? "default" : "outline"}
+                          onClick={() => setCustomInputs((prev) => ({ ...prev, [id]: b }))}
+                        >
+                          {b ? "Yes" : "No"}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                  {!isCleared && activeVersion.valueKind === "categorical" && (
+                    <select
+                      aria-label={definition.label}
+                      value={typeof val === "string" ? val : ""}
+                      onChange={(e) =>
+                        setCustomInputs((prev) => ({ ...prev, [id]: e.target.value }))
+                      }
+                      className="h-8 w-full rounded-md border bg-background px-2 text-xs"
+                    >
+                      <option value="">Select…</option>
+                      {(activeVersion.categories ?? []).map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {!isCleared &&
+                    (activeVersion.valueKind === "number" ||
+                      activeVersion.valueKind === "duration" ||
+                      activeVersion.valueKind === "rating") && (
+                      <input
+                        type="number"
+                        aria-label={definition.label}
+                        min={
+                          activeVersion.valueKind === "rating" ? (activeVersion.scaleMin ?? 1) : 0
+                        }
+                        max={
+                          activeVersion.valueKind === "rating"
+                            ? (activeVersion.scaleMax ?? 5)
+                            : undefined
+                        }
+                        value={typeof val === "string" ? val : ""}
+                        onChange={(e) =>
+                          setCustomInputs((prev) => ({ ...prev, [id]: e.target.value }))
+                        }
+                        className="h-8 w-full rounded-md border bg-background px-2 text-xs"
+                      />
+                    )}
+                  {!isCleared && activeVersion.valueKind === "text" && (
+                    <input
+                      type="text"
+                      aria-label={definition.label}
+                      maxLength={500}
+                      value={typeof val === "string" ? val : ""}
+                      onChange={(e) =>
+                        setCustomInputs((prev) => ({ ...prev, [id]: e.target.value }))
+                      }
+                      className="h-8 w-full rounded-md border bg-background px-2 text-xs"
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
       {mode === "review" && (
         <CaptureReview
           date={date}
@@ -556,6 +842,11 @@ function Checkin() {
           interpretation={interpretationResult}
           onUpdateField={handleUpdateField}
           onConfirm={handleConfirmSave}
+          resetVersion={reviewResetVersion}
+          hasCustomChanges={
+            Object.values(customClears).some(Boolean) ||
+            Object.values(customInputs).some((v) => v !== undefined && v !== "")
+          }
           busy={busy}
         />
       )}

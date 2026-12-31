@@ -88,12 +88,12 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     subtitle: "Managing your health context and data ownership",
     category: "core_features",
     summary:
-      "Your Profile & Privacy page allows you to manage non-identifying health context, export your records, or delete data at any time.",
+      "Your Profile & Privacy page manages Trusted vs. Shared Device Mode, non-identifying health context, versioned v2 exports, AES-256-GCM encrypted backups, and reauthenticated account deletion.",
     keyPoints: [
-      "Record known conditions, allergies, and current medication counts",
-      "Maintain emergency notes and preferred language",
-      "Export your complete health record anytime in JSON/CSV format",
-      "Permanently delete health check-ins or your entire account with full privacy",
+      "Trusted vs. Shared Device Mode: Shared mode wipes local caches on sign-out; Trusted mode retains UID-scoped offline persistence",
+      "Versioned v2 JSON export & client-side AES-256-GCM encrypted backup with dry-run restore preview (passphrases never leave your browser and cannot be recovered if forgotten)",
+      "Offline Sync Queue & Unsynced Logout Guard prevent silent loss of pending check-ins",
+      "Reauthenticated account deletion and server-locked health-data wipe protect your ownership",
     ],
     beginnerExplanation:
       "Your profile gives the application basic context about your health background. This information is read-only for the AI and helps provide more thoughtful explanations, but it will never be used to diagnose or alter medications.",
@@ -112,6 +112,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       "Daily Check-in captures your lifestyle habits, symptoms, and optional vitals. Leave unknown fields blank—blank never equals zero.",
     keyPoints: [
       "Lifestyle: Sleep (hours), Water (glasses), Exercise (minutes), Weight, Food quality",
+      "Custom Personal Trackers: Define up to 6 value types (number, duration, yes/no, bounded scale, category, text) with immutable version history",
       "Symptoms: 12 selectable symptom tags (Fatigue, Headache, Poor sleep, etc.)",
       "Vitals: Blood pressure (systolic/diastolic) and Blood glucose (mg/dL)",
       "CRITICAL: A blank field means 'No data logged'. An explicit '0' means 'Zero consumed/exercised'.",
@@ -134,8 +135,8 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     summary:
       "Health History displays your verified timeline of records. Days without check-ins remain blank to preserve historical truth.",
     keyPoints: [
-      "Interactive multi-metric charts for sleep, hydration, exercise, and vitals",
-      "Filter by time range (7 days, 14 days, 30 days, 90 days)",
+      "Interactive multi-metric charts for sleep, hydration, exercise, and unit-safe biomarkers",
+      "Filter by time range (30 days, 90 days, 1 year, 5 years, and custom UTC civil-day ranges)",
       "Transparent timeline: gaps in logging are shown as gaps, not simulated numbers",
     ],
     beginnerExplanation:
@@ -160,7 +161,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     beginnerExplanation:
       "When you upload a blood test or lab report, HealthGuardian reads the text directly on your device. Because automated text recognition can make mistakes, you always review and confirm each number before it is saved.",
     technicalDetails:
-      "Raw medical files are stored locally in your browser's IndexedDB and never uploaded to remote servers. Only verified metadata is synchronized to your private Firestore collection.",
+      "Raw medical files are stored locally only in your browser's IndexedDB on this device and are never uploaded to remote servers (so original files are unavailable on other devices). Verified metadata and structured results are synchronized to your private Firestore collection, with post-verification re-verification and atomic deletion.",
     routeToOpen: "/app/reports",
     buttonLabel: "Open Medical Reports",
   },
@@ -171,12 +172,11 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     subtitle: "Understanding your personal wellness layers",
     category: "adaptive_ai",
     summary:
-      "Risk & Patterns is a multi-layered health assessment engine that evaluates your data without diagnostic labeling.",
+      "OAD-005 Non-Diagnostic Notice: Clinical risk scoring, diagnostic claims, and anatomical interpretation remain disabled pending qualified medical review, while the all-path offline emergency gate remains active.",
     keyPoints: [
-      "Layer 1: Safety Gate — Immediate emergency guidance for acute symptoms",
-      "Layer 2: Clinical Boundaries — Standard evidence-based thresholds for vitals",
-      "Layer 3: Adaptive Wellness — Personal baseline comparison for lifestyle metrics",
-      "General Health Score (0–100) combining consistency and habit stability",
+      "All-Path Offline Emergency Gate: Immediate synchronous emergency guidance for acute red-flag symptoms in English, Tamil, and Hindi",
+      "OAD-005 Gate: Unvalidated clinical risk scoring and anatomical interpretation are disabled until qualified clinical review is approved",
+      "Personal check-ins, custom trackers, and routine tracking remain fully active without clinical claims",
     ],
     beginnerExplanation:
       "This section doesn't give you a disease diagnosis. Instead, it lets you know if you're sleeping significantly less than your usual baseline, or if your blood pressure readings have been consistently elevated over recent check-ins.",
@@ -324,7 +324,7 @@ export const GUIDE_SECTIONS: GuideSection[] = [
       "Your records belong to you: Export your entire dataset anytime in JSON or CSV",
       "Local Document Storage: Raw medical PDFs and images remain in your local browser storage",
       "Zero Secret Exposure: AI provider keys and credentials never touch the client browser",
-      "Full Deletion: Delete individual check-ins or your entire account with a single click",
+      "Reauthenticated Lifecycle Control: Server-locked health-data wipe and password-reauthenticated account deletion",
     ],
     beginnerExplanation:
       "We believe your health data should be completely private. Your raw lab documents stay on your device, and you have the power to export or delete your history whenever you wish.",
@@ -362,32 +362,31 @@ export const GUIDED_TOUR_STEPS: GuidedTourStep[] = [
     targetRoute: "/app/dashboard",
     targetLabel: "Dashboard",
     description:
-      "Your main command center. View today's status, quick check-in shortcuts, General Health Score, and recent trends at a single glance.",
-    actionPrompt: "Explore your top health indicators and daily status.",
+      "Your main command center. View today's check-in status, quick tracking shortcuts, and Data & Evidence Coverage at a single glance.",
+    actionPrompt: "Explore your Data & Evidence Coverage and daily tracking status.",
     keyTakeaway: "Dashboard aggregates your logged metrics into an easy daily snapshot.",
   },
   {
     stepNumber: 2,
-    title: "Profile & Privacy Settings",
+    title: "Profile, Privacy & Encrypted Backup",
     sectionId: "profile-privacy",
     targetRoute: "/app/settings",
     targetLabel: "Profile & Privacy",
     description:
-      "Configure your personal health background, known conditions, allergies, and emergency notes. Export your data or delete records anytime.",
-    actionPrompt: "Set up your background context and review privacy controls.",
-    keyTakeaway:
-      "Your profile gives the AI safe background context while keeping data fully in your control.",
+      "Choose Trusted vs. Shared Device Mode, manage health context, and create versioned v2 exports or client-side AES-256-GCM encrypted backups with dry-run restore preview.",
+    actionPrompt: "Review device mode, encrypted backup, and privacy controls.",
+    keyTakeaway: "Your passphrase never leaves your browser and cannot be recovered if forgotten.",
   },
   {
     stepNumber: 3,
-    title: "Daily Check-in",
+    title: "Daily Check-in & Custom Trackers",
     sectionId: "daily-checkin",
     targetRoute: "/app/checkin",
     targetLabel: "Daily Check-in",
     description:
-      "Log your sleep, water, exercise, symptoms, and optional vitals. Remember: leave unknown fields blank—blank never equals zero!",
-    actionPrompt: "Log today's wellness habits and symptoms.",
-    keyTakeaway: "Consistent check-ins build your personalized baseline over time.",
+      "Log sleep, water, exercise, symptoms, vitals, and custom personal trackers (6 value types). Leave unknown fields blank—blank never equals zero, and offline entries queue safely.",
+    actionPrompt: "Log today's wellness habits and custom trackers.",
+    keyTakeaway: "Consistent check-ins and immutable tracker versions preserve historical truth.",
   },
   {
     stepNumber: 4,
@@ -396,7 +395,7 @@ export const GUIDED_TOUR_STEPS: GuidedTourStep[] = [
     targetRoute: "/app/history",
     targetLabel: "Health History",
     description:
-      "View longitudinal graphs of your recorded metrics across 7, 14, 30, and 90 days. Gaps represent unlogged days accurately.",
+      "View longitudinal graphs of your recorded metrics across 30 days, 90 days, 1 year, 5 years, and custom UTC civil-day ranges. Gaps represent unlogged days accurately.",
     actionPrompt: "Analyze your progress charts and habit consistency.",
     keyTakeaway: "Visual trends reveal how your sleep and activity evolve week over week.",
   },
@@ -407,20 +406,20 @@ export const GUIDED_TOUR_STEPS: GuidedTourStep[] = [
     targetRoute: "/app/reports",
     targetLabel: "Medical Reports",
     description:
-      "Upload lab reports securely. OCR extracts numbers on your device; you review and confirm each value before saving.",
+      "Upload lab reports securely. OCR extracts numbers on your device; you review and confirm each value before saving. Original PDFs stay local-only on this device.",
     actionPrompt: "Store and track lab tests with client-side OCR verification.",
-    keyTakeaway: "Raw files remain stored locally in your browser for total privacy.",
+    keyTakeaway: "Raw files remain local-only on this device and are never uploaded to servers.",
   },
   {
     stepNumber: 6,
-    title: "Risk & Patterns",
+    title: "Safety Gate & Non-Diagnostic Notice",
     sectionId: "risk-patterns",
     targetRoute: "/app/risk",
     targetLabel: "Risk & Patterns",
     description:
-      "Inspect multi-layered pattern detection. See how your recent 3-day habits deviate from your personal historical median.",
-    actionPrompt: "Review your General Health Score and lifestyle pattern alerts.",
-    keyTakeaway: "Patterns reflect personal deviation, not clinical disease diagnoses.",
+      "The all-path offline emergency gate is active for acute red-flag symptoms. Under OAD-005, clinical risk scoring and anatomical interpretation remain disabled pending qualified medical review.",
+    actionPrompt: "Review safety boundaries and data coverage.",
+    keyTakeaway: "HealthGuardian does not provide clinical disease diagnoses or prescriptions.",
   },
   {
     stepNumber: 7,
@@ -435,13 +434,13 @@ export const GUIDED_TOUR_STEPS: GuidedTourStep[] = [
   },
   {
     stepNumber: 8,
-    title: "Health Goals",
+    title: "Flexible Routines & 90-Day Goals",
     sectionId: "goals",
     targetRoute: "/app/goals",
     targetLabel: "Goals",
     description:
-      "Set measurable targets for sleep, hydration, and activity. Progress updates automatically whenever you submit daily check-ins.",
-    actionPrompt: "Create a target like 'Drink 8 glasses of water daily'.",
+      "Set measurable targets across 5 cadences (daily, selected weekdays, weekly, monthly, one-time) with 90-day plans, pause/skip support, and immutable schedule versions.",
+    actionPrompt: "Create a routine target like 'Drink 8 glasses of water daily'.",
     keyTakeaway: "Track your consistency against realistic personal milestones.",
   },
   {

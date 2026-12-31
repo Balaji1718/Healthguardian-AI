@@ -8,16 +8,22 @@ import type { MedicalResult } from "@/models";
  * poorly — which is exactly why every extracted value must be user-verified.
  */
 
+export const LOW_TEXT_CHAR_THRESHOLD = 20;
+export const MAX_SCANNED_OCR_PAGES = 20;
+
 export interface OcrPageText {
   page: number;
   text: string;
   confidence: number | null;
+  isScannedOrLowText?: boolean;
 }
 
 export interface OcrOutcome {
   pages: OcrPageText[];
   candidates: ExtractedCandidate[];
   pageCount: number;
+  isScannedOrLowText?: boolean;
+  scannedWarning?: string;
 }
 
 export interface ExtractedCandidate extends Omit<MedicalResult, "userVerified"> {
@@ -33,21 +39,27 @@ async function pdfToText(blob: Blob): Promise<OcrPageText[]> {
   const pdf = await loadingTask.promise;
   const pages: OcrPageText[] = [];
   try {
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i);
-    const content = await page.getTextContent();
-    const text = content.items
-      .map((it) => ("str" in it ? (it as { str: string }).str : ""))
-      .join(" ")
-      .replace(/\s{2,}/g, " ");
-    pages.push({ page: i, text, confidence: text.trim().length > 40 ? 0.99 : 0.3 });
-    page.cleanup();
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      const text = content.items
+        .map((it) => ("str" in it ? (it as { str: string }).str : ""))
+        .join(" ")
+        .replace(/\s{2,}/g, " ");
+      pages.push({ page: i, text, confidence: text.trim().length > 40 ? 0.99 : 0.3 });
+      page.cleanup();
+    }
+    return pages;
+  } finally {
+    await loadingTask.destroy();
   }
-  return pages;
-  } finally { await loadingTask.destroy(); }
 }
 
-async function imageToText(blob: Blob, onProgress?: (p: number) => void): Promise<OcrPageText[]> {
+async function imageToText(
+  input: Blob | HTMLCanvasElement,
+  onProgress?: (p: number) => void,
+  page = 1,
+): Promise<OcrPageText[]> {
   const { createWorker } = await import("tesseract.js");
   const worker = await createWorker("eng", 1, {
     logger: (m: { status: string; progress: number }) => {
@@ -55,33 +67,142 @@ async function imageToText(blob: Blob, onProgress?: (p: number) => void): Promis
     },
   });
   try {
-    const { data } = await worker.recognize(blob);
-    return [{ page: 1, text: data.text, confidence: (data.confidence ?? 0) / 100 }];
+    const { data } = await worker.recognize(input);
+    return [{ page, text: data.text, confidence: (data.confidence ?? 0) / 100 }];
   } finally {
     await worker.terminate();
   }
+}
+
+async function pdfCanvasFallback(
+  blob: Blob,
+  onProgress?: (p: number) => void,
+  targetPages?: number[],
+): Promise<OcrPageText[]> {
+  if (typeof document === "undefined") return [];
+  const pdfjs = await import("pdfjs-dist");
+  const workerUrl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
+  pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
+  const data = new Uint8Array(await blob.arrayBuffer());
+  const loadingTask = pdfjs.getDocument({ data });
+  const pdf = await loadingTask.promise;
+  const pageList =
+    Array.isArray(targetPages) && targetPages.length > 0
+      ? targetPages
+          .filter((p) => Number.isInteger(p) && p >= 1 && p <= pdf.numPages)
+          .slice(0, MAX_SCANNED_OCR_PAGES)
+      : Array.from({ length: Math.min(pdf.numPages, MAX_SCANNED_OCR_PAGES) }, (_, idx) => idx + 1);
+  const out: OcrPageText[] = [];
+  try {
+    for (let idx = 0; idx < pageList.length; idx++) {
+      const pageNum = pageList[idx]!;
+      const page = await pdf.getPage(pageNum);
+      const canvas = document.createElement("canvas");
+      try {
+        const viewport = page.getViewport({ scale: 1.5 });
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) continue;
+        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+        const [ocrPage] = await imageToText(
+          canvas,
+          (p) => onProgress?.((idx + p) / pageList.length),
+          pageNum,
+        );
+        if (ocrPage) {
+          out.push({
+            ...ocrPage,
+            isScannedOrLowText: ocrPage.text.trim().length < LOW_TEXT_CHAR_THRESHOLD,
+          });
+        }
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+        page.cleanup();
+      }
+    }
+    return out;
+  } finally {
+    await loadingTask.destroy();
+  }
+}
+
+export interface RunOcrDeps {
+  pdfToText?: (blob: Blob) => Promise<OcrPageText[]>;
+  pdfCanvasFallback?: (
+    blob: Blob,
+    onProgress?: (p: number) => void,
+    targetPages?: number[],
+  ) => Promise<OcrPageText[]>;
+  imageToText?: (blob: Blob, onProgress?: (p: number) => void) => Promise<OcrPageText[]>;
 }
 
 export async function runOcr(
   blob: Blob,
   mimeType: string,
   onProgress?: (p: number) => void,
+  deps: RunOcrDeps = {},
 ): Promise<OcrOutcome> {
   let pages: OcrPageText[] = [];
+  let isScannedOrLowText = false;
+  let scannedWarning: string | undefined;
+
   if (mimeType === "application/pdf") {
-    pages = await pdfToText(blob);
-    const empty = pages.every((p) => p.text.trim().length < 20);
-    if (empty) {
-      // Scanned PDF with no embedded text layer.
-      // TODO (limitation): rasterising every PDF page for OCR is heavy in-browser;
-      // we surface manual entry instead of silently producing unreliable values.
-      pages = [{ page: 1, text: "", confidence: 0 }];
+    const extractPdf = deps.pdfToText ?? pdfToText;
+    pages = await extractPdf(blob);
+    const fallbackFn = deps.pdfCanvasFallback ?? pdfCanvasFallback;
+
+    if (pages.length === 0) {
+      isScannedOrLowText = true;
+      const fallbackPages = await fallbackFn(blob, onProgress).catch(() => []);
+      if (fallbackPages.some((p) => p.text.trim().length >= LOW_TEXT_CHAR_THRESHOLD)) {
+        pages = fallbackPages;
+      } else {
+        pages = [{ page: 1, text: "", confidence: 0, isScannedOrLowText: true }];
+        scannedWarning =
+          "Scanned or image-only PDF detected with little readable text. Please review and enter values manually.";
+      }
+    } else {
+      const lowTextPages = pages.filter((p) => p.text.trim().length < LOW_TEXT_CHAR_THRESHOLD);
+      if (lowTextPages.length > 0) {
+        isScannedOrLowText = true;
+        const lowTextPageNumbers = lowTextPages.map((p) => p.page);
+        const fallbackPages = await fallbackFn(blob, onProgress, lowTextPageNumbers).catch(
+          () => [],
+        );
+        const fallbackByPage = new Map(fallbackPages.map((fp) => [fp.page, fp]));
+        pages = pages.map((p) => {
+          if (p.text.trim().length >= LOW_TEXT_CHAR_THRESHOLD) return p;
+          const recovered = fallbackByPage.get(p.page);
+          if (recovered && recovered.text.trim().length >= LOW_TEXT_CHAR_THRESHOLD) {
+            return { ...recovered, isScannedOrLowText: true };
+          }
+          return { ...p, isScannedOrLowText: true };
+        });
+        if (pages.some((p) => p.text.trim().length < LOW_TEXT_CHAR_THRESHOLD)) {
+          scannedWarning =
+            "Scanned or image-only PDF page(s) detected with little readable text. Please review and enter values manually.";
+        }
+      }
     }
   } else {
-    pages = await imageToText(blob, onProgress);
+    const extractImg = deps.imageToText ?? ((b, cb) => imageToText(b, cb, 1));
+    pages = await extractImg(blob, onProgress);
+    if (pages.every((p) => p.text.trim().length < LOW_TEXT_CHAR_THRESHOLD)) {
+      isScannedOrLowText = true;
+      scannedWarning =
+        "Low readable text detected in this image. Please verify or enter values manually.";
+    }
   }
   const candidates = pages.flatMap((p) => extractResults(p.text, p.page, p.confidence));
-  return { pages, candidates, pageCount: pages.length };
+  return {
+    pages,
+    candidates,
+    pageCount: pages.length,
+    isScannedOrLowText,
+    ...(scannedWarning ? { scannedWarning } : {}),
+  };
 }
 
 const UNIT_RX =

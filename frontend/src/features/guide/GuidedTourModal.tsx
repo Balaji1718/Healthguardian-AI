@@ -22,6 +22,7 @@ import {
 import { Progress } from "@/components/ui/progress";
 import { GUIDED_TOUR_STEPS } from "./guide-data";
 import { useTranslation } from "@/locales/i18n";
+import { useAppStore } from "@/store/app";
 
 interface GuidedTourModalProps {
   open: boolean;
@@ -36,6 +37,7 @@ export function GuidedTourModal({
 }: GuidedTourModalProps) {
   const navigate = useNavigate();
   const { t } = useTranslation();
+  const uid = useAppStore((s) => s.user?.uid);
   const [currentStepIndex, setCurrentStepIndex] = useState(initialStepIndex);
 
   useEffect(() => {
@@ -61,7 +63,7 @@ export function GuidedTourModal({
     } else {
       // Completed tour
       try {
-        localStorage.setItem("hasCompletedGuide", "true");
+        localStorage.setItem(uid ? `hasCompletedGuide:${uid}` : "hasCompletedGuide", "true");
       } catch {
         // ignore
       }
@@ -91,7 +93,7 @@ export function GuidedTourModal({
               variant="outline"
               className="gap-1 px-2.5 py-0.5 font-semibold text-xs border-primary/30 text-primary bg-primary/10"
             >
-              <Compass className="size-3.5" />
+              <Compass className="size-3.5" aria-hidden="true" />
               <span>{t("tour.badge")}</span>
             </Badge>
             <span className="text-xs font-mono text-muted-foreground font-medium">
@@ -108,7 +110,11 @@ export function GuidedTourModal({
           </DialogDescription>
 
           <div className="mt-3">
-            <Progress value={progressPercent} className="h-1.5 bg-muted" />
+            <Progress
+              value={progressPercent}
+              aria-label={t("tour.stepCounter", { current: step.stepNumber, total: totalSteps })}
+              className="h-1.5 bg-muted"
+            />
           </div>
         </div>
 
@@ -118,14 +124,14 @@ export function GuidedTourModal({
 
           <div className="rounded-lg border border-primary/20 bg-primary/5 p-3.5 space-y-1.5">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-primary">
-              <Sparkles className="size-3.5 shrink-0" />
+              <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
               <span>{t("tour.recommendedAction")}:</span>
             </div>
             <p className="text-xs text-muted-foreground leading-relaxed">{stepActionPrompt}</p>
           </div>
 
           <div className="flex items-start gap-2 text-xs text-muted-foreground bg-muted/40 p-3 rounded-lg border">
-            <CheckCircle2 className="size-4 shrink-0 text-emerald-500 mt-0.5" />
+            <CheckCircle2 className="size-4 shrink-0 text-emerald-500 mt-0.5" aria-hidden="true" />
             <span>
               <strong>{t("tour.keyTakeaway")}:</strong> {stepKeyTakeaway}
             </span>
@@ -141,7 +147,7 @@ export function GuidedTourModal({
               onClick={() => onOpenChange(false)}
               className="text-xs text-muted-foreground hover:text-foreground h-8"
             >
-              <X className="size-3.5 mr-1" />
+              <X className="size-3.5 mr-1" aria-hidden="true" />
               <span>{t("tour.skipTour")}</span>
             </Button>
 
@@ -152,7 +158,7 @@ export function GuidedTourModal({
                 onClick={handleBack}
                 className="text-xs h-8 gap-1"
               >
-                <ArrowLeft className="size-3.5" />
+                <ArrowLeft className="size-3.5" aria-hidden="true" />
                 <span>{t("tour.back")}</span>
               </Button>
             )}
@@ -166,7 +172,7 @@ export function GuidedTourModal({
               className="text-xs h-8 gap-1.5 text-primary hover:text-primary/90"
             >
               <span>{t("tour.goTo", { target: stepTargetLabel })}</span>
-              <ExternalLink className="size-3.5" />
+              <ExternalLink className="size-3.5" aria-hidden="true" />
             </Button>
 
             <Button
@@ -178,7 +184,7 @@ export function GuidedTourModal({
               <span>
                 {currentStepIndex + 1 === totalSteps ? t("tour.finishTour") : t("tour.nextStep")}
               </span>
-              <ArrowRight className="size-3.5" />
+              <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>
           </div>
         </DialogFooter>

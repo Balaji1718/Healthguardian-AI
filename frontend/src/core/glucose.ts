@@ -5,8 +5,11 @@ export function glucoseMgDl(reading: Pick<DailyCheckin, "bloodGlucose" | "bloodG
   const value = reading.bloodGlucose;
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   switch (reading.bloodGlucoseUnit?.trim().toLowerCase()) {
-    case "mg/dl": return value;
-    case "mmol/l": return Math.round(value * 18 * 100) / 100;
-    default: return null;
+    case "mg/dl":
+      return value;
+    case "mmol/l":
+      return Math.round(value * 18 * 100) / 100;
+    default:
+      return null;
   }
 }

@@ -65,7 +65,8 @@
     "emergencyNotes": "Emergency notes",
     "appearanceTheme": "Appearance & Theme",
     "appearanceThemeDesc": "Choose your interface preference: Light, Dark, or automatically match your System color scheme.",
-    "yourData": "Your data"
+    "yourData": "Your data",
+    "unknown": "Unknown"
   },
   "landing": {
     "tagline": "Preventive health, not diagnosis",
@@ -207,7 +208,8 @@
     "newPassword": "New password",
     "setNewPassword": "Reset password",
     "otpSentNotice": "We sent a 6-digit verification code to",
-    "passwordResetSuccess": "Your password has been reset successfully. Please sign in with your new password."
+    "passwordResetSuccess": "Your password has been reset successfully. Please sign in with your new password.",
+    "restoringProfile": "Restoring your profile..."
   },
   "dashboard": {
     "anatomy": {
@@ -448,7 +450,8 @@
     "textNotReadWarning": "The text could not be read reliably. You can still keep the document and enter values manually.",
     "readingFailed": "Reading the document failed on this device.",
     "deleteReport": "Delete report",
-    "deleteConfirm": "Are you sure you want to delete this report and its stored local file?"
+    "deleteConfirm": "Are you sure you want to delete this report and its stored local file?",
+    "contextHelp": "Documents stay local-only in your browser; only verified results sync to your account."
   },
   "risk": {
     "title": "Risk & Patterns",
@@ -562,7 +565,13 @@
         "label": "Hydration Advice",
         "prompt": "What is the recommended daily water intake for adults?"
       }
-    }
+    },
+    "analyzingRecords": "Analyzing your health records…",
+    "fallbackWarning": "The AI provider was temporarily unavailable, so I answered using your stored records and deterministic rules.",
+    "generalError": "The assistant could not complete that request right now. Please try again.",
+    "groundedContextHelp": "Answers are grounded in your permitted records and never diagnose medical conditions.",
+    "newChat": "New chat",
+    "searchingWeb": "Searching verified medical guidelines…"
   },
   "goals": {
     "title": "Health Goals",
@@ -683,7 +692,11 @@
     "registeredEmail": "Registered Account Email",
     "sendPasswordReset": "Send password recovery email",
     "passwordResetSent": "Password reset instructions have been sent to your registered email.",
-    "passwordResetButton": "Send Recovery Link"
+    "passwordResetButton": "Send Recovery Link",
+    "confirmDeleteAccount": "Type DELETE to permanently delete your account",
+    "confirmDeleteRecords": "Are you sure you want to wipe all health records?",
+    "deleteAccountError": "Could not delete account. Please verify your password and try again.",
+    "enterPasswordToDelete": "Enter your password to confirm account deletion"
   },
   "guide": {
     "title": "Help & Guide",
@@ -782,88 +795,81 @@
     "finishTour": "Finish Tour",
     "steps": {
       "1": {
-        "title": "Welcome to HealthGuardian AI",
-        "targetLabel": "Dashboard Overview",
-        "description": "Your private, grounded preventive health intelligence platform. HealthGuardian focuses on your personal baseline rather than generic population averages.",
-        "actionPrompt": "Explore your General Health Score and longitudinal habits.",
-        "keyTakeaway": "HealthGuardian never assumes or fabricates missing numbers."
+        "title": "Welcome to Dashboard",
+        "targetLabel": "Dashboard",
+        "description": "Your main command center. View today's check-in status, quick tracking shortcuts, and Data & Evidence Coverage at a single glance.",
+        "actionPrompt": "Explore your Data & Evidence Coverage and daily tracking status.",
+        "keyTakeaway": "Dashboard summarizes your logged records truthfully without fabricating missing entries."
       },
       "2": {
-        "title": "Profile & Health Background",
-        "targetLabel": "Profile Settings",
-        "description": "Store your health background, known conditions, and emergency contacts securely in your account.",
-        "actionPrompt": "Update your profile preferences and units anytime.",
-        "keyTakeaway": "You maintain total ownership and can export or wipe your data anytime."
+        "title": "Profile, Privacy & Encrypted Backup",
+        "targetLabel": "Profile & Privacy",
+        "description": "Choose Trusted vs. Shared Device Mode, manage health context, and create versioned v2 exports or client-side AES-256-GCM encrypted backups with dry-run restore preview.",
+        "actionPrompt": "Review device mode, encrypted backup, and privacy controls.",
+        "keyTakeaway": "Your passphrase never leaves your browser and cannot be recovered if forgotten."
       },
       "3": {
-        "title": "Daily Health Check-in",
+        "title": "Daily Check-in & Custom Trackers",
         "targetLabel": "Daily Check-in",
-        "description": "Log daily sleep, hydration, exercise, and vitals naturally via typing, voice dictation, or persistent health folder files.",
-        "actionPrompt": "Submit your first check-in to start calculating your personal baseline.",
-        "keyTakeaway": "Explicit zeros are preserved; unmentioned entries stay cleanly missing."
+        "description": "Log sleep, water, exercise, symptoms, vitals, and custom personal trackers (6 value types). Leave unknown fields blank—blank never equals zero, and offline entries queue safely.",
+        "actionPrompt": "Log today's wellness habits and custom trackers.",
+        "keyTakeaway": "Consistent check-ins and immutable tracker versions preserve historical truth."
       },
       "4": {
-        "title": "Health History & Trends",
+        "title": "Health History",
         "targetLabel": "Health History",
-        "description": "Inspect your historical records and interactive metric charts over time. Gaps are shown truthfully.",
-        "actionPrompt": "Filter by sleep, water, exercise, weight, or blood pressure.",
+        "description": "View longitudinal graphs of your recorded metrics across 30 days, 90 days, 1 year, 5 years, and custom UTC civil-day ranges. Gaps represent unlogged days accurately.",
+        "actionPrompt": "Analyze your progress charts and habit consistency.",
         "keyTakeaway": "Visual trends reveal how your sleep and activity evolve week over week."
       },
       "5": {
         "title": "Medical Reports",
         "targetLabel": "Medical Reports",
-        "description": "Upload lab reports securely. OCR extracts numbers on your device; you review and confirm each value before saving.",
+        "description": "Upload lab reports securely. OCR extracts numbers on your device; you review and confirm each value before saving. Original PDFs stay local-only on this device.",
         "actionPrompt": "Store and track lab tests with client-side OCR verification.",
-        "keyTakeaway": "Raw files remain stored locally in your browser for total privacy."
+        "keyTakeaway": "Raw files remain local-only on this device and are never uploaded to servers."
       },
       "6": {
-        "title": "Risk & Patterns",
+        "title": "Safety Gate & Non-Diagnostic Notice",
         "targetLabel": "Risk & Patterns",
-        "description": "Inspect multi-layered pattern detection. See how your recent 3-day habits deviate from your personal historical median.",
-        "actionPrompt": "Review your General Health Score and lifestyle pattern alerts.",
-        "keyTakeaway": "Patterns reflect personal deviation, not clinical disease diagnoses."
+        "description": "The all-path offline emergency gate is active for acute red-flag symptoms. Under OAD-005, clinical risk scoring and anatomical interpretation remain disabled pending qualified medical review.",
+        "actionPrompt": "Review safety boundaries and data coverage.",
+        "keyTakeaway": "HealthGuardian does not provide clinical disease diagnoses or prescriptions."
       },
       "7": {
         "title": "AI Assistant",
         "targetLabel": "AI Assistant",
-        "description": "Chat with your safe, grounded health assistant. It dynamically chooses the exact tools needed to answer your questions accurately.",
+        "description": "Chat with your safe, grounded health assistant. It uses your permitted records to answer questions accurately.",
         "actionPrompt": "Ask questions like 'How has my sleep changed recently?'",
-        "keyTakeaway": "Answers are strictly grounded in your permitted records with zero hallucination."
+        "keyTakeaway": "Answers are grounded in your permitted records without fabricating missing data."
       },
       "8": {
-        "title": "Health Goals",
+        "title": "Flexible Routines & 90-Day Goals",
         "targetLabel": "Goals",
-        "description": "Set measurable targets for sleep, hydration, and activity. Progress updates automatically whenever you submit daily check-ins.",
-        "actionPrompt": "Create a target like 'Drink 8 glasses of water daily'.",
+        "description": "Set measurable targets across 5 cadences (daily, selected weekdays, weekly, monthly, one-time) with 90-day plans, pause/skip support, and immutable schedule versions.",
+        "actionPrompt": "Create a routine target like 'Drink 8 glasses of water daily'.",
         "keyTakeaway": "Track your consistency against realistic personal milestones."
       },
       "9": {
         "title": "Notifications Center",
         "targetLabel": "Notifications",
-        "description": "Stay informed with habit reminders and high-confidence adaptive pattern alerts. Sensitive medical details are always kept private.",
-        "actionPrompt": "Review pending reminders and adaptive awareness alerts.",
-        "keyTakeaway": "Notifications support healthy mindfulness, not emergency alarms."
+        "description": "Stay informed with habit reminders and wellness alerts. Sensitive medical details are always kept private.",
+        "actionPrompt": "Review pending reminders and notifications.",
+        "keyTakeaway": "Notifications support healthy routines, not emergency alarms."
       },
       "10": {
-        "title": "Specialist Guidance",
-        "targetLabel": "Specialist Guidance",
-        "description": "Find out which clinical specialties (e.g. Cardiology, Sleep Specialist) may be relevant to discuss recurring patterns with.",
-        "actionPrompt": "Discover suggested physician categories for your doctor visits.",
-        "keyTakeaway": "Guidance is advisory to facilitate informed conversations with your doctor."
-      },
-      "11": {
         "title": "Helpdesk & Support",
         "targetLabel": "Support",
         "description": "Need technical assistance, data help, or feature guidance? Open a support ticket directly from your account.",
         "actionPrompt": "Reach out for help with application features or data export.",
         "keyTakeaway": "Application support is for technical inquiries, never medical emergencies."
       },
-      "12": {
+      "11": {
         "title": "Help & Guide Center",
         "targetLabel": "Help & Guide",
-        "description": "You've completed the tour! You can revisit this Help & Guide center anytime to review data flow diagrams, FAQs, and deep-dive explanations.",
-        "actionPrompt": "Browse interactive learning topics whenever you have questions.",
-        "keyTakeaway": "HealthGuardian is always here to guide you on your wellness journey."
+        "description": "You've completed the tour! Revisit this Help & Guide center anytime to review data flow diagrams, safety notices, and explanations.",
+        "actionPrompt": "Browse guide topics whenever you have questions.",
+        "keyTakeaway": "HealthGuardian keeps your wellness tracking transparent and under your control."
       }
     }
   },
@@ -911,5 +917,91 @@
     "Neurology": "Neurology",
     "Nutrition & Dietetics": "Nutrition & Dietetics",
     "Mental Health": "Mental Health"
+  },
+  "a11y": {
+    "skipToMain": "Skip to main content",
+    "moreMenu": "More",
+    "closeMenu": "Close menu"
+  },
+  "deviceMode": {
+    "label": "Device Mode",
+    "settingsTitle": "Device Security & Offline Persistence Mode",
+    "settingsDesc": "Choose whether this browser is a Shared / Public Device (wipes local caches and sessions on sign-out) or a Personal / Trusted Device (retains UID-scoped offline tracking).",
+    "sharedTitle": "Shared / Public Device",
+    "trustedTitle": "Personal / Trusted Device",
+    "sharedHint": "Shared mode wipes local health caches and sessions on sign-out.",
+    "trustedHint": "Trusted mode keeps UID-scoped offline persistence across reloads.",
+    "sharedEnabledToast": "Shared / Public Device mode enabled.",
+    "trustedEnabledToast": "Personal / Trusted Device mode enabled.",
+    "saveErrorToast": "Could not save device mode preference. Please try again."
+  },
+  "unsyncedLogout": {
+    "title": "Unsynced health check-ins on this device",
+    "sharedDesc": "Signing out on this shared device will wipe local unsynced records unless you export them first.",
+    "trustedDesc": "On this trusted device you can keep them queued for your next sign-in, export them, or discard them.",
+    "exportBtn": "Export Pending JSON",
+    "stayBtn": "Stay Signed In",
+    "keepQueuedBtn": "Keep Queued & Sign Out",
+    "discardBtn": "Discard Unsynced & Sign Out"
+  },
+  "reportsUi": {
+    "localStorageBanner": "Local IndexedDB storage warning: Uploaded files are temporarily held in session memory only and will not persist across browser closure."
+  },
+  "guidePrompt": {
+    "dismissLabel": "Dismiss guide prompt",
+    "title": "New to HealthGuardian AI?",
+    "badge": "2-min tour",
+    "description": "Take a quick guided walkthrough to learn how daily check-ins, custom trackers, encrypted backups, and non-diagnostic safety boundaries work.",
+    "skip": "Skip for now",
+    "start": "Start guided tour"
+  },
+  "backupUi": {
+    "destinationTitle": "Backup Destination (OAD-002)",
+    "exportTitle": "Versioned Export & Encrypted Backup",
+    "restoreTitle": "Restore from Backup (Dry-Run Preview First)"
+  },
+  "trackersUi": {
+    "title": "Custom Personal Trackers",
+    "oadNotice": "Custom trackers support wellness logging only and do not generate clinical diagnoses."
+  },
+  "dashboardUi": {
+    "coverageTitle": "Data & Evidence Coverage",
+    "oadGateNotice": "Clinical risk scoring and pattern interpretation remain disabled pending qualified medical review (OAD-005). Personal check-ins and routine tracking remain active."
+  },
+  "notificationsUi": {
+    "controlsTitle": "Notification Controls & Quiet Hours",
+    "lockscreenNotice": "Lockscreen privacy: Push notifications always use generic non-PHI text and never include health readings, symptoms, or lab values.",
+    "dailyReminderEnabled": "Daily reminder enabled",
+    "pushEnabled": "Push alerts enabled",
+    "reminderTime": "Reminder time",
+    "maxPerDay": "Max per day",
+    "quietHoursEnabled": "Quiet hours enabled",
+    "quietStart": "Quiet start",
+    "quietEnd": "Quiet end",
+    "saveControls": "Save controls",
+    "savedToast": "Notification controls saved.",
+    "saveErrorToast": "Could not save notification controls.",
+    "loadErrorToast": "Could not load notification controls.",
+    "dismissedTab": "Dismissed"
+  },
+  "assistantUi": {
+    "temporaryMode": "Temporary",
+    "temporaryActive": "Temporary (0 writes)",
+    "temporaryNotice": "Temporary chat active: messages stay in memory only and are never saved to Firestore.",
+    "deleteSession": "Delete session",
+    "sessionDeleted": "Conversation deleted.",
+    "sessionDeleteError": "Could not delete conversation."
+  },
+  "aiQualification": {
+    "localModeTitle": "Deterministic Local Capture Active (OAD-004)",
+    "localModeBanner": "External AI providers are disabled until 13-point privacy, DPA, and zero-training qualification is complete. Your check-in text is parsed locally without leaving HealthGuardian.",
+    "privacyGuarantee": "No health data is sent to unqualified third-party AI providers."
+  },
+  "anatomyFallback": {
+    "toggleTo2D": "2D Accessible View",
+    "toggleTo3D": "3D View",
+    "regionTitle": "Anatomical Regions Overview",
+    "webglUnavailable": "WebGL 3D rendering is unavailable on this device. Use this keyboard-accessible region overview instead.",
+    "selectRegionPrompt": "Select an anatomical region below using mouse or keyboard to inspect its neutral OAD-005 status."
   }
 }

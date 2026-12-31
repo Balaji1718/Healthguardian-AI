@@ -3,7 +3,7 @@ import { toDate, checkinIdForDate } from "@/services/firebase/repositories";
 import { calculateAdaptiveEvidence } from "@/features/healthRisk/engine";
 import { buildHealthContext } from "@/core/adaptive/context";
 import type { DailyCheckin } from "@/models";
-import { ENABLE_ADAPTIVE_V2 } from "@/core/constants/health";
+import { CLINICAL_REVIEW_APPROVED, ENABLE_ADAPTIVE_V2 } from "@/core/constants/health";
 import { ADAPTIVE_CONFIG } from "@/core/adaptive/config";
 
 const DEDUPE_KEY = "hg_adaptive_notifications_state";
@@ -11,6 +11,53 @@ const DEDUPE_KEY = "hg_adaptive_notifications_state";
 interface AdaptiveDedupeState {
   lastSent: Record<string, number>; // metric -> timestamp
   dailyCounts: Record<string, number>; // dateStr -> count
+  sentEventKeys?: Record<string, boolean>; // eventKey -> sent
+}
+
+export function buildSafeAdaptiveReminder(
+  metric: "sleepHours" | "waterGlasses" | "exerciseMinutes",
+  todayStr: string,
+  clinicalReviewApproved = CLINICAL_REVIEW_APPROVED,
+) {
+  const eventKey = `adaptive:${metric}:${todayStr}`;
+  const category =
+    metric === "sleepHours" ? "sleep" : metric === "waterGlasses" ? "water" : "exercise";
+  // OAD-005: While clinical review is unapproved, never emit diagnostic/clinical risk alerts or PHI lockscreen copy.
+  if (!clinicalReviewApproved) {
+    const habitMessages: Record<typeof metric, { title: string; message: string }> = {
+      sleepHours: {
+        title: "Wellness logging reminder",
+        message: "Open HealthGuardian when convenient to log your sleep routine.",
+      },
+      waterGlasses: {
+        title: "Hydration logging reminder",
+        message: "Open HealthGuardian when convenient to keep your hydration log up to date.",
+      },
+      exerciseMinutes: {
+        title: "Activity logging reminder",
+        message: "Open HealthGuardian when convenient to log your daily movement.",
+      },
+    };
+    return {
+      type: "habit_reminder" as const,
+      category,
+      title: habitMessages[metric].title,
+      message: habitMessages[metric].message,
+      priority: "low" as const,
+      eventKey,
+      clinicalDiagnostic: false,
+    };
+  }
+
+  return {
+    type: "pattern_alert" as const,
+    category,
+    title: "Your lifestyle patterns are changing",
+    message: "Open HealthGuardian to review your recent wellness trend.",
+    priority: "medium" as const,
+    eventKey,
+    clinicalDiagnostic: false,
+  };
 }
 
 export async function syncAdaptiveNotifications(uid: string, checkins: DailyCheckin[]) {
@@ -35,7 +82,7 @@ export async function syncAdaptiveNotifications(uid: string, checkins: DailyChec
   if (deviations.length === 0) return;
 
   // Load state from localStorage
-  let state: AdaptiveDedupeState = { lastSent: {}, dailyCounts: {} };
+  let state: AdaptiveDedupeState = { lastSent: {}, dailyCounts: {}, sentEventKeys: {} };
   try {
     const raw = window.localStorage.getItem(dedupeKey);
     if (raw) state = JSON.parse(raw);
@@ -52,47 +99,36 @@ export async function syncAdaptiveNotifications(uid: string, checkins: DailyChec
   }
 
   // Find the most significant deviation to notify
-  const toNotify = deviations.filter((e) => Date.now() - (state.lastSent[e.metric] || 0) >= 86400000).sort(
-    (a, b) => b.confidence * Math.abs(b.deviation ?? 0) - a.confidence * Math.abs(a.deviation ?? 0),
-  )[0];
+  const toNotify = deviations
+    .filter((e) => Date.now() - (state.lastSent[e.metric] || 0) >= 86400000)
+    .sort(
+      (a, b) =>
+        b.confidence * Math.abs(b.deviation ?? 0) - a.confidence * Math.abs(a.deviation ?? 0),
+    )[0];
   if (!toNotify || toNotify.deviation == null) return;
 
-  const metric = toNotify.metric;
+  const metric = toNotify.metric as "sleepHours" | "waterGlasses" | "exerciseMinutes";
   const now = Date.now();
   const lastSentTime = state.lastSent[metric] ?? 0;
+  const reminder = buildSafeAdaptiveReminder(metric, todayStr, CLINICAL_REVIEW_APPROVED);
 
-  // 24 hour cooldown check
-  if (now - lastSentTime < 24 * 60 * 60 * 1000) {
+  // 24 hour cooldown & deterministic daily eventKey dedup check
+  if (now - lastSentTime < 24 * 60 * 60 * 1000 || state.sentEventKeys?.[reminder.eventKey]) {
     return;
   }
 
-  // Construct non-alarmist explanation message without clinical details in the preview
-  let title = "Your lifestyle patterns are changing";
-  let message = "";
-
-  if (metric === "sleepHours") {
-    title = "Your sleep pattern is changing";
-    message =
-      "Your sleep has been below your usual pattern recently. Open HealthGuardian to review your trend.";
-  } else if (metric === "waterGlasses") {
-    title = "Your hydration levels are lower";
-    message = "Your water intake has been below your usual baseline recently.";
-  } else if (metric === "exerciseMinutes") {
-    title = "Your physical activity has decreased";
-    message = "Your daily active minutes have been below your usual pattern recently.";
-  }
-
-  // Send the notification
+  // Send the notification (createNotification enforces schemaVersion: 2 + dataGeneration)
   await pushNotification(uid, {
-    type: "pattern_alert",
-    category: metric === "sleepHours" ? "sleep" : metric === "waterGlasses" ? "water" : "exercise",
-    title,
-    message,
-    priority: "medium",
+    type: reminder.type,
+    category: reminder.category,
+    title: reminder.title,
+    message: reminder.message,
+    priority: reminder.priority,
   });
 
   // Update localStorage state
   state.lastSent[metric] = now;
   state.dailyCounts[todayStr] = dailyCount + 1;
+  state.sentEventKeys = { ...(state.sentEventKeys ?? {}), [reminder.eventKey]: true };
   window.localStorage.setItem(dedupeKey, JSON.stringify(state));
 }

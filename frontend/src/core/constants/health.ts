@@ -5,6 +5,7 @@
 
 export const ALGORITHM_VERSION = "hg-rules-1.1.0";
 export const ENABLE_ADAPTIVE_V2 = true; // default true in dev/testing
+export const CLINICAL_REVIEW_APPROVED = false; // OAD-005 gate: must remain false until qualified medical review
 
 export const THRESHOLDS = {
   sleep: {

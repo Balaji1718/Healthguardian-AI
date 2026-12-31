@@ -45,8 +45,9 @@ export function BodyInformationPanel({
 
   const translatedStatus = statusConfig.labelKey ? t(statusConfig.labelKey) : undefined;
   const unclassifiedReading = region.status === "NO_DATA" && region.evidence.length > 0;
-  const statusLabel = unclassifiedReading ? "Recorded without classification" :
-    translatedStatus && translatedStatus !== statusConfig.labelKey
+  const statusLabel = unclassifiedReading
+    ? "Recorded without classification"
+    : translatedStatus && translatedStatus !== statusConfig.labelKey
       ? translatedStatus
       : statusConfig.defaultLabel;
 

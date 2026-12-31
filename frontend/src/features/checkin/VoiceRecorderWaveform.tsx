@@ -21,6 +21,7 @@ import {
   improveTranscriptWithLanguage,
   useSpeechRecognition,
 } from "@/features/checkin/useSpeechRecognition";
+import { evaluateEmergencyGate } from "@/core/emergency";
 import { useTranslation } from "@/locales/i18n";
 
 export interface VoiceRecorderProps {
@@ -39,6 +40,7 @@ export function VoiceRecorderWaveform({ onTranscriptReady, onCancel }: VoiceReco
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [isImprovingTranscript, setIsImprovingTranscript] = useState(false);
   const [audioPlaybackTime, setAudioPlaybackTime] = useState(0);
+  const [voiceEmergency, setVoiceEmergency] = useState<string | null>(null);
 
   const timerRef = useRef<number | null>(null);
 
@@ -48,6 +50,13 @@ export function VoiceRecorderWaveform({ onTranscriptReady, onCancel }: VoiceReco
       setEditableTranscript(speech.transcript);
     }
   }, [speech.transcript]);
+
+  // Finish / Stop recording
+  const { stopListening } = speech;
+  const handleStopRecording = useCallback(() => {
+    stopListening();
+    setRecorderState("stopped");
+  }, [stopListening]);
 
   // Extended timer management (up to 300s / 5 minutes)
   useEffect(() => {
@@ -68,7 +77,7 @@ export function VoiceRecorderWaveform({ onTranscriptReady, onCancel }: VoiceReco
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [recorderState]);
+  }, [recorderState, handleStopRecording]);
 
   // Register development diagnostics
   useEffect(() => {
@@ -119,19 +128,21 @@ export function VoiceRecorderWaveform({ onTranscriptReady, onCancel }: VoiceReco
     setRecorderState("recording");
   };
 
-  // Finish / Stop recording
-  const handleStopRecording = () => {
-    speech.stopListening();
-    setRecorderState("stopped");
-  };
-
   const handleImproveTranscript = async () => {
-    if (!editableTranscript.trim() || isImprovingTranscript) return;
+    const raw = editableTranscript.trim();
+    if (!raw || isImprovingTranscript) return;
+    const gateLang = language.startsWith("ta") ? "ta" : language.startsWith("hi") ? "hi" : "en";
+    const gate = evaluateEmergencyGate({ text: raw, language: gateLang });
+    if (gate.triggered) {
+      setVoiceEmergency(gate.urgentMessage);
+      return;
+    }
+    setVoiceEmergency(null);
     setIsImprovingTranscript(true);
     try {
       const improved = await improveTranscriptWithLanguage(editableTranscript, language);
       if (improved) {
-        setEditableTranscript((current) => current === editableTranscript ? improved : current);
+        setEditableTranscript((current) => (current === editableTranscript ? improved : current));
       }
     } catch (err) {
       console.warn("Improve transcript error:", err);
@@ -430,9 +441,22 @@ export function VoiceRecorderWaveform({ onTranscriptReady, onCancel }: VoiceReco
           </div>
 
           {speech.transcript && editableTranscript !== speech.transcript && (
-            <button type="button" className="text-xs underline" onClick={() => setEditableTranscript(speech.transcript)}>
+            <button
+              type="button"
+              className="text-xs underline"
+              onClick={() => setEditableTranscript(speech.transcript)}
+            >
               Restore original transcript
             </button>
+          )}
+
+          {voiceEmergency && (
+            <div
+              role="alert"
+              className="rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive font-medium"
+            >
+              {voiceEmergency}
+            </div>
           )}
 
           {/* Transcript Actions */}
@@ -474,7 +498,19 @@ export function VoiceRecorderWaveform({ onTranscriptReady, onCancel }: VoiceReco
                 size="sm"
                 disabled={!editableTranscript.trim()}
                 onClick={() => {
-                  onTranscriptReady(editableTranscript.trim(), speech.language);
+                  const raw = editableTranscript.trim();
+                  const gateLang = speech.language.startsWith("ta")
+                    ? "ta"
+                    : speech.language.startsWith("hi")
+                      ? "hi"
+                      : "en";
+                  const gate = evaluateEmergencyGate({ text: raw, language: gateLang });
+                  if (gate.triggered) {
+                    setVoiceEmergency(gate.urgentMessage);
+                    return;
+                  }
+                  setVoiceEmergency(null);
+                  onTranscriptReady(raw, speech.language);
                 }}
                 className="text-xs h-8 gap-1.5 px-4 font-medium"
               >

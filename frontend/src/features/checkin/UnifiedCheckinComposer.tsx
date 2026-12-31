@@ -27,6 +27,7 @@ import { toast } from "sonner";
 
 import { useTranslation } from "@/locales/i18n";
 import { useCapabilities } from "@/core/capabilities";
+import { useUid } from "@/features/auth/useAuth";
 
 interface UnifiedCheckinComposerProps {
   onTextSubmit: (text: string) => void;
@@ -67,6 +68,7 @@ export function UnifiedCheckinComposer({
   extracting,
 }: UnifiedCheckinComposerProps) {
   const { language, t } = useTranslation();
+  const uid = useUid() ?? "";
   const { canSpeechRecognize, canAccessFileSystem } = useCapabilities();
   const [inputText, setInputText] = useState("");
   const [placeholderIndex, setPlaceholderIndex] = useState(0);
@@ -125,7 +127,7 @@ export function UnifiedCheckinComposer({
         mode: "read",
       });
 
-      await saveFolderHandle(handle);
+      await saveFolderHandle(uid, handle);
       toast.success(`Connected health folder: ${handle.name}`);
       if (onFolderConnected) onFolderConnected();
     } catch (err: unknown) {

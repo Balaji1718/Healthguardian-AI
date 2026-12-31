@@ -17,7 +17,11 @@ process.env.SAMBANOVA_API_KEY = "mock-sambanova-key";
 process.env.COHERE_API_KEY = "mock-cohere-key";
 process.env.CEREBRAS_API_KEY = "mock-cerebras-key";
 
-const request = { messages: [{ role: "user", content: "synthetic fallback test" }] };
+const request = {
+  _mockRouterTest: true,
+  _mockAllowlist: ["openrouter", "groq", "nvidia", "mistral", "sambanova", "cohere", "cerebras"],
+  messages: [{ role: "user", content: "synthetic fallback test" }],
+};
 const providers = {
   "openrouter.ai": "openrouter",
   "groq.com": "groq",

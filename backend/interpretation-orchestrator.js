@@ -1,23 +1,56 @@
 import { extractionSchema } from "./checkin-schema.js";
 import { routeCompletion } from "./ai-provider-router.js";
 
-// Deterministic emergency safety check (English, Tamil, Hindi)
-const EMERGENCY_PATTERNS = [
-  /\b(chest pain|heart attack|angina|pressure in chest|crushing chest)\b/i,
-  /\b(cannot breathe|can't breathe|severe shortness of breath|gasping for air|struggling to breathe)\b/i,
-  /\b(fainted|passed out|loss of consciousness|blacked out)\b/i,
-  /\b(stroke|sudden numbness|face drooping|slurred speech|facial droop)\b/i,
-  /\b(coughing up blood|vomiting blood|severe allergic reaction|anaphylaxis)\b/i,
-  /(நெஞ்சு\s*வலி|மாரடைப்பு|மூச்சுத்\s*திணறல்|மூச்சு\s*விட\s*முடியவில்லை|மயங்கி\s*விழு)/,
-  /(सीने\s*में\s*दर्द|दिल\s*का\s*दौरा|सांस\s*लेने\s*में\s*कठिनाई|सांस\s*फूल|दम\s*घुट|बेहोश|खून\s*की\s*उल्टी|लकवा)/,
+// Deterministic emergency safety check (English, Tamil, Hindi) with pre-negation & scoped negation
+const PRE_NEGATION_PATTERNS = [
+  /\b(cannot\s+breathe|can\s+not\s+breathe|can'?t\s+breathe|cant\s+breathe|not\s+breathing|no\s+pulse)\b/i,
+  /(?:மூச்சு\s*விட\s*முடிய(?:வில்லை|\s*இல்லை)|சுவாசிக்க\s*முடியவில்லை)/,
+  /(?:सांस\s*नहीं\s*ले\s*पा\s*(?:रहा|रही)|सांस\s*नहीं\s*आ\s*(?:रहा|रही))/,
 ];
+
+const EMERGENCY_PATTERNS = [
+  /\b(chest pain|chest discomfort|chest pressure|heart attack|heart pain|angina|pressure in chest|crushing chest)\b/gi,
+  /\b(shortness of breath|severe shortness of breath|severe breathing difficulty|trouble breathing|gasping for air|struggling to breathe)\b/gi,
+  /\b(fainted|fainting|passed out|loss of consciousness|blacked out)\b/gi,
+  /\b(stroke|sudden numbness|face drooping|slurred speech|facial droop)\b/gi,
+  /\b(coughing up blood|vomiting blood|severe allergic reaction|anaphylaxis)\b/gi,
+  /\b(suicidal thoughts|suicide|kill myself|end my life|self harm|self-harm)\b/gi,
+  /(நெஞ்சு\s*வலி|மார்பு\s*வலி|மாரடைப்பு|மூச்சுத்?\s*திணறல்|மூச்சு\s*வாங்க|மயங்கி|மயக்கம்|நினைவிழந்த|தற்கொலை)/g,
+  /(सीने\s*में\s*दर्द|हृदय\s*दर्द|दिल\s*का\s*दौरा|सांस\s*लेने\s*में\s*(?:कठिनाई|तकलीफ)|सांस\s*फूल|दम\s*घुट|बेहोश|मूर्छित|खून\s*की\s*उल्टी|लकवा|आत्महत्या)/g,
+];
+
+const PRE_MATCH_NEGATION_RX =
+  /(?:^|[\s,;.!?])(?:no|not|not\s+having|denies|denied|without|never|never\s+had|rule\s+out|absence\s+of|free\s+of|बिना)\s*(?:any\s+)?(?:history\s+of\s+)?$/i;
+
+const POST_MATCH_NEGATION_RX =
+  /^\s*(?:இல்லை|கிடையாது|नहीं(?:\s+है)?|(?:^|\s)ना(?=$|[\s,;.!?]))/;
+
+function hasUnnegatedMatch(text, rx) {
+  const globalRx = new RegExp(rx.source, rx.flags.includes("g") ? rx.flags : `${rx.flags}g`);
+  let m;
+  while ((m = globalRx.exec(text)) !== null) {
+    const start = m.index;
+    const end = start + m[0].length;
+    const rawPrefix = text.slice(Math.max(0, start - 48), start);
+    const clausePrefix = rawPrefix.split(/[,;.!\n]/).pop() ?? "";
+    const rawSuffix = text.slice(end, Math.min(text.length, end + 32));
+    const clauseSuffix = rawSuffix.split(/[,;.!\n]/)[0] ?? "";
+    if (!PRE_MATCH_NEGATION_RX.test(clausePrefix) && !POST_MATCH_NEGATION_RX.test(clauseSuffix)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function checkEmergencySymptoms(text) {
   if (!text || typeof text !== "string") return null;
+  const msg =
+    "If these symptoms are severe, sudden, worsening, or happening now, seek urgent medical attention or contact local emergency services. I cannot diagnose the cause. Do not wait for this app or an AI response in an emergency.";
+  for (const rx of PRE_NEGATION_PATTERNS) {
+    if (rx.test(text)) return msg;
+  }
   for (const pattern of EMERGENCY_PATTERNS) {
-    if (pattern.test(text)) {
-      return "If these symptoms are severe, sudden, worsening, or happening now, seek urgent medical attention or contact local emergency services. I cannot diagnose the cause. Do not wait for this app or an AI response in an emergency.";
-    }
+    if (hasUnnegatedMatch(text, pattern)) return msg;
   }
   return null;
 }
@@ -66,6 +99,11 @@ export function interpretWithRules(text, targetLang = "en") {
   let foodQuality = null;
   let waterGlasses = null;
   let wellbeing = null;
+  let weightKg = null;
+  let systolicBP = null;
+  let diastolicBP = null;
+  let bloodGlucose = null;
+  let bloodGlucoseUnit = "mg/dL";
 
   // 1. Bed-to-wake time interval parser (handles intervening words like "today", "at", "around")
   const bedWakeRegex = /(?:slept|bed|went to bed)\s*(?:at|from|around)?\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:and\s*(?:i\s*)?(?:woke(?:\s*up)?|got\s*up)|to|till|until)\s*(?:today\s*)?(?:at|around)?\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i;
@@ -95,17 +133,24 @@ export function interpretWithRules(text, targetLang = "en") {
     }
   }
 
-  // 2. Direct sleep duration (ONLY if bed-wake interval not found)
+  // 2. Direct sleep duration (ONLY if bed-wake interval not found, including explicit zero)
   if (sleepHours === null) {
     const directSleepMatch = norm.match(/(?:slept|sleep|rested)\s*(?:for\s*)?(\d+(?:\.\d+)?)\s*(?:hours|hrs|h)\b(?!.*exercise)/i);
     if (directSleepMatch && directSleepMatch[1]) {
       sleepHours = Number(directSleepMatch[1]);
       majorPoints.push(`Slept ${sleepHours} hours`);
       explicitFacts.push({ field: "sleepHours", value: sleepHours, sourceText: directSleepMatch[0], confidence: "high" });
+    } else {
+      const zeroSleepMatch = norm.match(/\b(?:no sleep|didn't sleep|did not sleep|(?:0|zero)\s*(?:hours|hrs|h)\s*(?:of\s*)?sleep)\b/i);
+      if (zeroSleepMatch) {
+        sleepHours = 0;
+        majorPoints.push("Slept 0 hours");
+        explicitFacts.push({ field: "sleepHours", value: 0, sourceText: zeroSleepMatch[0], confidence: "high" });
+      }
     }
   }
 
-  // 3. Exercise parser (hours or minutes)
+  // 3. Exercise parser (hours, minutes, or explicit zero)
   const exerciseHourMatch = norm.match(/(?:exercised|exercise|worked out|workout|activity|walked|walking|running|gym)\s*(?:for\s*)?(\d+(?:\.\d+)?)\s*(?:hours|hour|hrs|hr)/i) ||
                             norm.match(/(\d+(?:\.\d+)?)\s*(?:hours|hour|hrs|hr)\s*(?:of\s*)?(?:exercise|workout|walking|running|gym)/i);
   if (exerciseHourMatch && exerciseHourMatch[1]) {
@@ -114,12 +159,20 @@ export function interpretWithRules(text, targetLang = "en") {
     majorPoints.push(`Completed ${exerciseMinutes} minutes of exercise`);
     explicitFacts.push({ field: "exerciseMinutes", value: exerciseMinutes, sourceText: exerciseHourMatch[0], confidence: "high" });
   } else {
-    const exerciseMinMatch = norm.match(/(?:walked|ran|jogged|exercised|exercise|worked out|workout|activity)\s*(?:for\s*)?(\d+)\s*(?:minutes|mins|m|min)\b/i);
+    const exerciseMinMatch = norm.match(/(?:walked|ran|jogged|exercised|exercise|worked out|workout|activity)\s*(?:for\s*)?(\d+)\s*(?:minutes|mins|m|min)\b/i) ||
+                             norm.match(/(\d+|zero)\s*(?:minutes|mins|min)\s*(?:of\s*)?(?:exercise|workout|walking|running|gym)/i);
     if (exerciseMinMatch && exerciseMinMatch[1]) {
-      exerciseMinutes = Number(exerciseMinMatch[1]);
-      exerciseType = "Exercise";
+      exerciseMinutes = exerciseMinMatch[1] === "zero" ? 0 : Number(exerciseMinMatch[1]);
+      exerciseType = exerciseMinutes > 0 ? "Exercise" : null;
       majorPoints.push(`Completed ${exerciseMinutes} minutes of exercise`);
       explicitFacts.push({ field: "exerciseMinutes", value: exerciseMinutes, sourceText: exerciseMinMatch[0], confidence: "high" });
+    } else {
+      const zeroExerciseMatch = norm.match(/\b(?:no exercise|didn't exercise|did not exercise|no workout|skipped workout|zero\s*(?:minutes|mins|min)\s*(?:of\s*)?(?:exercise|workout))\b/i);
+      if (zeroExerciseMatch) {
+        exerciseMinutes = 0;
+        majorPoints.push("0 minutes of exercise");
+        explicitFacts.push({ field: "exerciseMinutes", value: 0, sourceText: zeroExerciseMatch[0], confidence: "high" });
+      }
     }
   }
 
@@ -137,23 +190,67 @@ export function interpretWithRules(text, targetLang = "en") {
     explicitFacts.push({ field: "foodQuality", value: foodQuality, sourceText: foodParts.join(", "), confidence: "high" });
   }
 
-  // 5. Water
-  const waterMatch = norm.match(/(\d+)\s*(?:glasses|glass|cups|bottles)\s*(?:of\s*)?water/i);
+  // 5. Water (including explicit zero)
+  const waterMatch = norm.match(/(\d+|zero)\s*(?:glasses|glass|cups|bottles)\s*(?:of\s*)?water/i);
   if (waterMatch && waterMatch[1]) {
-    waterGlasses = Number(waterMatch[1]);
+    waterGlasses = waterMatch[1] === "zero" ? 0 : Number(waterMatch[1]);
     majorPoints.push(`Drank ${waterGlasses} glasses of water`);
     explicitFacts.push({ field: "waterGlasses", value: waterGlasses, sourceText: waterMatch[0], confidence: "high" });
-  } else if (exerciseMinutes && exerciseMinutes >= 30) {
-    missingInformation.push({
-      field: "waterGlasses",
-      prompt: "Did you drink water this morning, especially following your workout?",
-      priority: "recommended",
-    });
-    inferredContext.push({
-      topic: "Post-workout hydration",
-      inference: "Significant physical activity without logged water indicates fluid replenishment is needed.",
-      confirmed: false,
-    });
+  } else {
+    const zeroWaterMatch = norm.match(/\b(?:no water|didn't drink water|did not drink water)\b/i);
+    if (zeroWaterMatch) {
+      waterGlasses = 0;
+      majorPoints.push("Drank 0 glasses of water");
+      explicitFacts.push({ field: "waterGlasses", value: 0, sourceText: zeroWaterMatch[0], confidence: "high" });
+    } else if (exerciseMinutes && exerciseMinutes >= 30) {
+      missingInformation.push({
+        field: "waterGlasses",
+        prompt: "Did you drink water this morning, especially following your workout?",
+        priority: "recommended",
+      });
+      inferredContext.push({
+        topic: "Post-workout hydration",
+        inference: "Significant physical activity without logged water indicates fluid replenishment is needed.",
+        confirmed: false,
+      });
+    }
+  }
+
+  // 6. Blood pressure, blood glucose & weight (strictly when explicitly stated)
+  const bpMatch = norm.match(/(?:bp|blood\s*pressure)\s*(?:is|was|at|:)?\s*(\d{2,3})\s*\/\s*(\d{2,3})/i);
+  if (bpMatch && bpMatch[1] && bpMatch[2]) {
+    const sys = Number(bpMatch[1]);
+    const dia = Number(bpMatch[2]);
+    if (sys >= 60 && sys <= 260 && dia >= 30 && dia <= 200 && sys > dia) {
+      systolicBP = sys;
+      diastolicBP = dia;
+      majorPoints.push(`Blood pressure ${sys}/${dia} mmHg`);
+      explicitFacts.push({ field: "systolicBP", value: sys, sourceText: bpMatch[0], confidence: "high" });
+      explicitFacts.push({ field: "diastolicBP", value: dia, sourceText: bpMatch[0], confidence: "high" });
+    }
+  }
+
+  const glucoseMatch = norm.match(/(?:blood\s*(?:sugar|glucose)|glucose|sugar)\s*(?:is|was|at|:)?\s*(\d+(?:\.\d+)?)\s*(mg\/dl|mmol\/l)?/i);
+  if (glucoseMatch && glucoseMatch[1]) {
+    const val = Number(glucoseMatch[1]);
+    const unit = glucoseMatch[2] && glucoseMatch[2].toLowerCase() === "mmol/l" ? "mmol/L" : "mg/dL";
+    const inRange = unit === "mmol/L" ? val >= 1 && val <= 35 : val >= 20 && val <= 600;
+    if (inRange) {
+      bloodGlucose = val;
+      bloodGlucoseUnit = unit;
+      majorPoints.push(`Blood glucose ${bloodGlucose} ${bloodGlucoseUnit}`);
+      explicitFacts.push({ field: "bloodGlucose", value: bloodGlucose, sourceText: glucoseMatch[0], confidence: "high" });
+    }
+  }
+
+  const weightMatch = norm.match(/(?:weight|weighed|weigh)\s*(?:is|was|at|:)?\s*(\d+(?:\.\d+)?)\s*kg\b/i);
+  if (weightMatch && weightMatch[1]) {
+    const w = Number(weightMatch[1]);
+    if (w >= 20 && w <= 400) {
+      weightKg = w;
+      majorPoints.push(`Weight ${weightKg} kg`);
+      explicitFacts.push({ field: "weightKg", value: weightKg, sourceText: weightMatch[0], confidence: "high" });
+    }
   }
 
   const notes = [
@@ -207,11 +304,11 @@ export function interpretWithRules(text, targetLang = "en") {
       exerciseMinutes,
       exerciseType,
       foodQuality,
-      weightKg: null,
-      systolicBP: null,
-      diastolicBP: null,
-      bloodGlucose: null,
-      bloodGlucoseUnit: "mg/dL",
+      weightKg,
+      systolicBP,
+      diastolicBP,
+      bloodGlucose,
+      bloodGlucoseUnit: bloodGlucose != null ? bloodGlucoseUnit : null,
       symptoms: [],
       tags: exerciseMinutes ? ["Exercise"] : [],
       notes,
@@ -221,6 +318,9 @@ export function interpretWithRules(text, targetLang = "en") {
         ...(exerciseMinutes != null ? { exerciseMinutes: "high" } : {}),
         ...(foodQuality != null ? { foodQuality: "high" } : {}),
         ...(waterGlasses != null ? { waterGlasses: "high" } : {}),
+        ...(weightKg != null ? { weightKg: "high" } : {}),
+        ...(systolicBP != null ? { systolicBP: "high", diastolicBP: "high" } : {}),
+        ...(bloodGlucose != null ? { bloodGlucose: "high" } : {}),
       },
       isAmbiguous: false,
       ambiguityReason: null,
@@ -373,6 +473,8 @@ export async function interpretUserInput(userText, language = "en", userContext 
   return {
     ok: true,
     provider: "rule_fallback",
+    oad004Gated: true,
+    mode: "deterministic_local",
     interpretationSource: { provider: "local", model: "rules", version: 1 },
     source: "conversational",
     interpretation: {

@@ -22,6 +22,7 @@ import {
   type ConnectedFileEntry,
   type FolderStatus,
   getStoredFolderHandle,
+  isFileSystemAccessSupported,
   removeFolderHandle,
   scanFolderFiles,
   verifyFolderPermission,
@@ -33,6 +34,7 @@ import { runOcr } from "@/services/ocr/ocr";
 import { validateFile } from "@/services/localStorage/documents";
 import { FilePreviewModal } from "@/features/checkin/FilePreviewModal";
 import { FileThumbnail } from "@/features/checkin/FileThumbnail";
+import { useUid } from "@/features/auth/useAuth";
 
 export interface ConnectedFolderPanelProps {
   onCheckinExtracted: (text: string, source: "file_import" | "ocr", filename: string) => void;
@@ -45,6 +47,7 @@ export function ConnectedFolderPanel({
   onCheckinExtracted,
   onNavigateToReports,
 }: ConnectedFolderPanelProps) {
+  const uid = useUid() ?? "";
   const [status, setStatus] = useState<FolderStatus>({
     isConnected: false,
     hasPermission: false,
@@ -71,7 +74,8 @@ export function ConnectedFolderPanel({
 
   // Check stored handle on mount
   const checkStoredFolder = useCallback(async () => {
-    const handle = await getStoredFolderHandle();
+    if (!uid) return;
+    const handle = await getStoredFolderHandle(uid);
     if (!handle) {
       setStatus({
         isConnected: false,
@@ -99,7 +103,7 @@ export function ConnectedFolderPanel({
 
     setLoading(true);
     try {
-      const { files, newCount } = await scanFolderFiles(handle);
+      const { files, newCount } = await scanFolderFiles(uid, handle);
       const supported = files.filter((f) => f.isSupported).length;
       setStatus({
         isConnected: true,
@@ -114,7 +118,7 @@ export function ConnectedFolderPanel({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [uid]);
 
   useEffect(() => {
     void checkStoredFolder();
@@ -131,7 +135,7 @@ export function ConnectedFolderPanel({
 
   // Reconnect / request permission for existing handle
   const handleReconnect = async () => {
-    const handle = await getStoredFolderHandle();
+    const handle = await getStoredFolderHandle(uid);
     if (!handle) return;
     setLoading(true);
     const granted = await verifyFolderPermission(handle, true);
@@ -146,7 +150,7 @@ export function ConnectedFolderPanel({
 
   // Disconnect folder
   const handleDisconnect = async () => {
-    await removeFolderHandle();
+    await removeFolderHandle(uid);
     setStatus({
       isConnected: false,
       hasPermission: false,
@@ -165,7 +169,7 @@ export function ConnectedFolderPanel({
   // Refresh files with actual live directory re-scan and state reconciliation
   const handleRefresh = async () => {
     setLoading(true);
-    const handle = await getStoredFolderHandle();
+    const handle = await getStoredFolderHandle(uid);
     if (!handle) {
       setStatus({
         isConnected: false,
@@ -191,7 +195,7 @@ export function ConnectedFolderPanel({
       }
 
       // Re-scan directory from live directory handle
-      const { files, newCount, removedCount } = await scanFolderFiles(handle);
+      const { files, newCount, removedCount } = await scanFolderFiles(uid, handle);
       const supported = files.filter((f) => f.isSupported).length;
 
       setStatus((prev) => ({
@@ -336,7 +340,7 @@ export function ConnectedFolderPanel({
       }
 
       onCheckinExtracted(combinedText, "file_import", entry.name);
-      await acknowledgeFolderFiles([entry]);
+      await acknowledgeFolderFiles(uid, [entry]);
       setIsPreviewOpen(false);
       toast.success(`Extracted information from ${entry.name}. Please review values.`);
     } catch (err) {
@@ -396,7 +400,7 @@ export function ConnectedFolderPanel({
         break; // Process one check-in document at a time to allow human verification
       }
 
-      await acknowledgeFolderFiles(selectedEntries);
+      await acknowledgeFolderFiles(uid, selectedEntries);
       await handleRefresh();
       setViewingFiles(false);
       setSelectedFilenames([]);
@@ -408,6 +412,18 @@ export function ConnectedFolderPanel({
       setProcessingProgress(null);
     }
   };
+
+  if (!isFileSystemAccessSupported()) {
+    return (
+      <div
+        role="status"
+        className="rounded-2xl border bg-muted/40 p-3 text-[11px] text-muted-foreground"
+      >
+        Connected folder sync is not supported in this browser. Use the manual file picker above to
+        import PDFs or images.
+      </div>
+    );
+  }
 
   if (!status.isConnected) {
     return null;

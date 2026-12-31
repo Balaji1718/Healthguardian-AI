@@ -2,11 +2,13 @@ import { initializeApp, getApps, getApp, type FirebaseApp } from "firebase/app";
 import { getAuth, type Auth } from "firebase/auth";
 import {
   initializeFirestore,
+  memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
   getFirestore,
   type Firestore,
 } from "firebase/firestore";
+import { getDeviceMode } from "@/services/localStorage/deviceMode";
 
 /**
  * Firebase configuration is supplied ONLY through environment variables.
@@ -54,10 +56,14 @@ export function getFirebaseAuth(): Auth {
 export function getDb(): Firestore {
   if (!dbInstance) {
     const a = ensureApp();
+    const mode = getDeviceMode(authInstance?.currentUser?.uid);
     try {
-      // Offline-first: Firestore keeps a local IndexedDB cache and queues writes.
+      // WP05-R001: Shared mode uses memoryLocalCache; only Trusted mode uses persistentLocalCache.
       dbInstance = initializeFirestore(a, {
-        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+        localCache:
+          mode === "trusted"
+            ? persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+            : memoryLocalCache(),
       });
     } catch {
       dbInstance = getFirestore(a);

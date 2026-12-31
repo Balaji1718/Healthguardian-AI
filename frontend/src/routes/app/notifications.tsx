@@ -21,7 +21,7 @@ import { Disclaimer, EmptyState, ErrorState, LoadingState } from "@/components/c
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useUid } from "@/features/auth/useAuth";
-import { useNotificationsQuery } from "@/features/health/queries";
+import { healthQueryKeys, useNotificationsQuery } from "@/features/health/queries";
 import { useCapabilities } from "@/core/capabilities";
 import {
   dismiss,
@@ -29,7 +29,12 @@ import {
   notificationPermission,
   requestNotificationPermission,
 } from "@/services/notifications/notifications";
-import { toDate } from "@/services/firebase/repositories";
+import {
+  fetchNotificationControls,
+  saveNotificationControls,
+  toDate,
+  type NotificationControlsConfig,
+} from "@/services/firebase/repositories";
 import { ContextualHelp } from "@/features/guide/ContextualHelp";
 import {
   formatNotificationMessage,
@@ -63,7 +68,7 @@ function NotificationsPage() {
   const qc = useQueryClient();
   const { t, language } = useTranslation();
   const { data, isLoading, isError, refetch } = useNotificationsQuery(uid);
-  const [filter, setFilter] = useState<"all" | "unread" | "high">("all");
+  const [filter, setFilter] = useState<"all" | "unread" | "dismissed" | "high">("all");
   const [isProcessing, setIsProcessing] = useState(false);
 
   const capabilities = useCapabilities();
@@ -89,14 +94,19 @@ function NotificationsPage() {
   };
 
   const allItems = useMemo(() => (data ?? []).filter((n) => n.status !== "dismissed"), [data]);
+  const dismissedItems = useMemo(
+    () => (data ?? []).filter((n) => n.status === "dismissed"),
+    [data],
+  );
 
   const unreadCount = useMemo(() => allItems.filter((n) => n.status !== "read").length, [allItems]);
 
   const filteredItems = useMemo(() => {
     if (filter === "unread") return allItems.filter((n) => n.status !== "read");
+    if (filter === "dismissed") return dismissedItems;
     if (filter === "high") return allItems.filter((n) => n.priority === "high");
     return allItems;
-  }, [allItems, filter]);
+  }, [allItems, dismissedItems, filter]);
 
   const markAllAsRead = async () => {
     if (!uid || unreadCount === 0 || isProcessing) return;
@@ -104,7 +114,7 @@ function NotificationsPage() {
     try {
       const unreadList = allItems.filter((n) => n.status !== "read" && n.id);
       await Promise.all(unreadList.map((n) => markRead(uid, n.id!)));
-      await qc.invalidateQueries({ queryKey: ["notifications"] });
+      await qc.invalidateQueries({ queryKey: healthQueryKeys.notifications(uid) });
       toast.success("All notifications marked as read.");
     } catch {
       toast.error(t("common.error"));
@@ -120,7 +130,7 @@ function NotificationsPage() {
     try {
       const itemsToDismiss = allItems.filter((n) => n.id);
       await Promise.all(itemsToDismiss.map((n) => dismiss(uid, n.id!)));
-      await qc.invalidateQueries({ queryKey: ["notifications"] });
+      await qc.invalidateQueries({ queryKey: healthQueryKeys.notifications(uid) });
       toast.success("All notifications cleared.");
     } catch {
       toast.error(t("common.error"));
@@ -231,7 +241,7 @@ function NotificationsPage() {
         </div>
       )}
 
-      <DailyReminderSettings />
+      <NotificationControlsSettings />
 
       {/* Mobile Filter Tabs & Bulk Actions Bar */}
       <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar py-0.5">
@@ -260,6 +270,18 @@ function NotificationsPage() {
           >
             <span>Unread</span>
             {unreadCount > 0 && <span className="size-1.5 rounded-full bg-amber-400" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilter("dismissed")}
+            className={cn(
+              "px-3 py-1.5 rounded-full text-xs font-semibold transition-all touch-press",
+              filter === "dismissed"
+                ? "bg-primary text-primary-foreground shadow-xs"
+                : "bg-muted text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {t("notificationsUi.dismissedTab")} ({dismissedItems.length})
           </button>
           <button
             type="button"
@@ -381,32 +403,46 @@ function NotificationsPage() {
 
                     {/* Mobile 1-Tap Actions Row */}
                     <div className="flex items-center justify-end gap-1.5 pt-1.5 border-t border-border/40">
-                      {isUnread && n.id && (
+                      {isUnread && n.status !== "dismissed" && n.id && (
                         <Button
                           size="sm"
                           variant="ghost"
+                          aria-label={t("notifications.markRead") || "Mark read"}
                           onClick={async () => {
-                            await markRead(uid!, n.id!);
-                            await qc.invalidateQueries({ queryKey: ["notifications"] });
-                            toast.success("Marked as read");
+                            try {
+                              await markRead(uid!, n.id!);
+                              await qc.invalidateQueries({
+                                queryKey: healthQueryKeys.notifications(uid!),
+                              });
+                              toast.success("Marked as read");
+                            } catch {
+                              toast.error(t("common.error"));
+                            }
                           }}
                           className="h-7 px-2 text-[11px] gap-1 text-primary hover:text-primary hover:bg-primary/10 rounded-lg touch-press"
                         >
-                          <Check className="size-3" />
+                          <Check className="size-3" aria-hidden="true" />
                           <span>{t("notifications.markRead") || "Mark read"}</span>
                         </Button>
                       )}
-                      {n.id && (
+                      {n.status !== "dismissed" && n.id && (
                         <Button
                           size="sm"
                           variant="ghost"
+                          aria-label={t("notifications.dismiss") || "Dismiss"}
                           onClick={async () => {
-                            await dismiss(uid!, n.id!);
-                            await qc.invalidateQueries({ queryKey: ["notifications"] });
+                            try {
+                              await dismiss(uid!, n.id!);
+                              await qc.invalidateQueries({
+                                queryKey: healthQueryKeys.notifications(uid!),
+                              });
+                            } catch {
+                              toast.error(t("common.error"));
+                            }
                           }}
                           className="h-7 px-2 text-[11px] gap-1 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-lg touch-press"
                         >
-                          <Trash2 className="size-3" />
+                          <Trash2 className="size-3" aria-hidden="true" />
                           <span>{t("notifications.dismiss") || "Dismiss"}</span>
                         </Button>
                       )}
@@ -424,40 +460,137 @@ function NotificationsPage() {
   );
 }
 
-function DailyReminderSettings() {
-  const [time, setTime] = useState("20:00");
-  const [enabled, setEnabled] = useState(false);
+function NotificationControlsSettings() {
+  const { t } = useTranslation();
+  const [controls, setControls] = useState<NotificationControlsConfig>(() => ({
+    enabled: false,
+    pushEnabled: false,
+    quietHoursEnabled: false,
+    quietStart: "22:00",
+    quietEnd: "07:00",
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    dailyReminderTime: "20:00",
+    maxPerDay: 5,
+  }));
   const [busy, setBusy] = useState(false);
-  const [timezone, setTimezone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone);
+
   useEffect(() => {
     let active = true;
     void (async () => {
       const token = await getCurrentUserIdToken();
-      const res = await fetch("/api/notifications/reminder", { headers: { Authorization: `Bearer ${token || ""}` }, signal: AbortSignal.timeout(10000) });
-      if (!res.ok) throw new Error("Could not load reminder");
-      const { schedule } = await res.json();
-      if (active && schedule) { setTime(schedule.time); setEnabled(schedule.enabled); setTimezone(schedule.timezone); }
-    })().catch(() => { if (active) toast.error("Could not load reminder settings."); });
-    return () => { active = false; };
-  }, []);
+      if (!token) return;
+      const loaded = await fetchNotificationControls(token);
+      if (active) setControls(loaded);
+    })().catch(() => {
+      if (active) toast.error(t("notificationsUi.loadErrorToast"));
+    });
+    return () => {
+      active = false;
+    };
+  }, [t]);
+
   const save = async () => {
     setBusy(true);
     try {
       const token = await getCurrentUserIdToken();
-      const res = await fetch("/api/notifications/reminder", {
-        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token || ""}` },
-        signal: AbortSignal.timeout(10000), body: JSON.stringify({ time, timezone, enabled }),
-      });
-      if (!res.ok) throw new Error("Could not save reminder");
-      toast.success("Reminder settings saved.");
-    } catch { toast.error("Could not save reminder settings."); }
-    finally { setBusy(false); }
+      if (!token) throw new Error("Sign in to save notification controls.");
+      const saved = await saveNotificationControls(token, controls);
+      setControls(saved);
+      toast.success(t("notificationsUi.savedToast"));
+    } catch {
+      toast.error(t("notificationsUi.saveErrorToast"));
+    } finally {
+      setBusy(false);
+    }
   };
-  return <section className="rounded-xl border p-4 space-y-3">
-    <p className="font-semibold">Daily check-in reminder</p>
-    <p className="text-xs text-muted-foreground">Push alerts go to your most recently registered browser. Enable alerts here to use this device.</p>
-    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />Daily reminder enabled</label>
-    <label className="flex flex-wrap items-center gap-2 text-sm">Reminder time<input className="rounded border bg-background p-2" type="time" value={time} onChange={e => setTime(e.target.value)} />{timezone}</label>
-    <Button disabled={busy || !time} onClick={() => void save()}>Save reminder</Button>
-  </section>;
+
+  return (
+    <section className="rounded-xl border p-4 space-y-3">
+      <div className="space-y-1">
+        <p className="font-semibold text-sm">{t("notificationsUi.controlsTitle")}</p>
+        <p role="status" className="text-xs text-muted-foreground">
+          {t("notificationsUi.lockscreenNotice")}
+        </p>
+      </div>
+      <div className="grid gap-2.5 sm:grid-cols-2 text-xs">
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={controls.enabled}
+            onChange={(e) => setControls((c) => ({ ...c, enabled: e.target.checked }))}
+          />
+          {t("notificationsUi.dailyReminderEnabled")}
+        </label>
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={controls.pushEnabled}
+            onChange={(e) => setControls((c) => ({ ...c, pushEnabled: e.target.checked }))}
+          />
+          {t("notificationsUi.pushEnabled")}
+        </label>
+        <label className="flex items-center gap-2">
+          <span>{t("notificationsUi.reminderTime")}</span>
+          <input
+            aria-label={t("notificationsUi.reminderTime")}
+            className="rounded border bg-background px-2 py-1"
+            type="time"
+            value={controls.dailyReminderTime}
+            onChange={(e) => setControls((c) => ({ ...c, dailyReminderTime: e.target.value }))}
+          />
+          <span className="text-muted-foreground">{controls.timezone}</span>
+        </label>
+        <label className="flex items-center gap-2">
+          <span>{t("notificationsUi.maxPerDay")}</span>
+          <input
+            aria-label={t("notificationsUi.maxPerDay")}
+            className="w-16 rounded border bg-background px-2 py-1"
+            type="number"
+            min={1}
+            max={10}
+            value={controls.maxPerDay}
+            onChange={(e) =>
+              setControls((c) => ({
+                ...c,
+                maxPerDay: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
+              }))
+            }
+          />
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 border-t pt-3 text-xs">
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={controls.quietHoursEnabled}
+            onChange={(e) => setControls((c) => ({ ...c, quietHoursEnabled: e.target.checked }))}
+          />
+          {t("notificationsUi.quietHoursEnabled")}
+        </label>
+        <label className="flex items-center gap-1.5">
+          <span>{t("notificationsUi.quietStart")}</span>
+          <input
+            aria-label={t("notificationsUi.quietStart")}
+            className="rounded border bg-background px-2 py-1"
+            type="time"
+            value={controls.quietStart}
+            onChange={(e) => setControls((c) => ({ ...c, quietStart: e.target.value }))}
+          />
+        </label>
+        <label className="flex items-center gap-1.5">
+          <span>{t("notificationsUi.quietEnd")}</span>
+          <input
+            aria-label={t("notificationsUi.quietEnd")}
+            className="rounded border bg-background px-2 py-1"
+            type="time"
+            value={controls.quietEnd}
+            onChange={(e) => setControls((c) => ({ ...c, quietEnd: e.target.value }))}
+          />
+        </label>
+      </div>
+      <Button size="sm" disabled={busy || !controls.dailyReminderTime} onClick={() => void save()}>
+        {t("notificationsUi.saveControls")}
+      </Button>
+    </section>
+  );
 }
